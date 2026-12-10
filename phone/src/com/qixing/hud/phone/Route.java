@@ -49,6 +49,18 @@ final class Route {
         return n >= 2 && Geo.dist(lat[n - 1], lon[n - 1], destLat, destLon) <= metres;
     }
 
+    boolean hasArrived(double along, double off, double fixLat, double fixLon) {
+        double rem = Math.max(0, totalDist - along);
+        int end = size() - 1;
+        // The mapped road may end away from a building's pin. Check the actual fix against
+        // that road endpoint as well as the pin; projection alone cannot establish arrival.
+        if (rem < 20 && off < 30 && Geo.dist(fixLat, fixLon, lat[end], lon[end]) < 35) return true;
+        double toDest = Geo.dist(fixLat, fixLon, destLat, destLon);
+        // A short loop can start beside its destination, with most of the ride still ahead.
+        double approach = Math.max(20, Math.min(300, totalDist * 0.1));
+        return (toDest < 20 && rem < approach) || (rem < 40 && off < 40 && toDest < 45);
+    }
+
     static double durationOrEstimate(double seconds, double metres) {
         return Double.isFinite(seconds) && seconds > 0 ? seconds : metres / 4.5;
     }

@@ -418,7 +418,6 @@ public class NavService extends Service {
                 fresh ? SystemClock.elapsedRealtimeNanos() : 0);
         double along = tracker.along;
         double rem = Math.max(0, r.totalDist - along);
-        double toDest = Geo.dist(la, lo, r.destLat, r.destLon);
 
         // Off-route -> reroute.
         if (fresh && (!simulating || simDetour) && !arrived) {
@@ -439,11 +438,7 @@ public class NavService extends Service {
             }
         }
 
-        // Arrival.
-        // "Near the destination" only counts once most of the route is behind us: on a round trip
-        // the destination is also right next to the start.
-        boolean nearEnd = rem < Math.max(300, r.totalDist * 0.1);
-        if (fresh && !arrived && (rem < 20 || (toDest < 20 && nearEnd) || (rem < 40 && m.off < 40 && toDest < 45))) {
+        if (fresh && !arrived && r.hasArrived(along, m.off, la, lo)) {
             arrived = true;
             arrivedAt = SystemClock.elapsedRealtime();
             speak(L.t("已到达目的地附近，本次导航结束", "You have arrived. Navigation ended."));
