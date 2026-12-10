@@ -13,6 +13,7 @@ public final class RouteQualityTest {
         if (Route.durationOrEstimate(0, 900) != 200) throw new AssertionError("missing duration");
         if (Route.durationOrEstimate(Double.NaN, 900) != 200) throw new AssertionError("invalid duration");
         checkArrival();
+        checkStaleRefresh();
         System.out.println("RouteQualityTest OK");
     }
 
@@ -33,5 +34,20 @@ public final class RouteQualityTest {
         loop.destLon += 0.0009;
         if (!loop.hasArrived(loop.totalDist, 0, loop.destLat, roadEnd))
             throw new AssertionError("a reachable road endpoint can be offset from the pin");
+    }
+
+    private static void checkStaleRefresh() {
+        Route r = new Route();
+        r.lat = new double[]{37.7700, 37.7710, 37.7710, 37.7700};
+        r.lon = new double[]{-122.4200, -122.4200, -122.41994, -122.41994};
+        r.buildCum();
+        Tracker tracker = new Tracker();
+        tracker.update(r, 37.7701, -122.4200, 5, 0, 1_000_000_000L);
+        Route.Match fix = tracker.update(r, 37.7705, -122.41994, 5, 0, 2_000_000_000L);
+        double along = tracker.along, bearing = tracker.brg;
+        if (fix.seg != 0) throw new AssertionError("heading must select the northbound leg");
+        Route.Match refresh = tracker.update(r, 37.7705, -122.41994, 0, Double.NaN, 0);
+        if (refresh != fix || tracker.along != along || tracker.brg != bearing)
+            throw new AssertionError("refreshing without a fix must not rematch the route");
     }
 }

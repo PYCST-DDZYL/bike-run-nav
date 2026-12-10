@@ -56,7 +56,6 @@ public class NavService extends Service {
     volatile boolean voiceOn = true;
 
     // Engine state (nav thread only).
-    private int hintSeg = -1;
     private final Tracker tracker = new Tracker();
     private int offCount;
     static final double AWAY_OFF = 20;
@@ -220,7 +219,7 @@ public class NavService extends Service {
             simulating = sim;
             arrived = false;
             rerouting = false;
-            hintSeg = -1;
+            tracker.reset();
             offCount = 0;
             awayCount = 0;
             offAnnounced = false;
@@ -290,6 +289,7 @@ public class NavService extends Service {
             l.setSpeed((float) simSpeed);
             l.setAccuracy(4f);
             l.setTime(System.currentTimeMillis());
+            l.setElapsedRealtimeNanos(SystemClock.elapsedRealtimeNanos());
             simTicks++;
             if (simDetour && simAlong > 600 && simAlong <= 600 + simSpeed * 15) {
                 // Test hook: ride 120 m to the right of the route for 15 s to exercise rerouting.
@@ -409,13 +409,9 @@ public class NavService extends Service {
         if (!fresh) spd = 0; // stale fix: we do not know that we are moving
         else speedAvg = speedAvg * 0.9 + spd * 0.1;
 
-        // The direction of travel picks the right part of the route where two run close together.
-        Route.Match m = r.project(la, lo, hintSeg,
-                fresh && spd > 2 && loc.hasBearing() ? loc.getBearing() : Double.NaN);
-        hintSeg = m.seg;
-        // Shown position: on the route line, with a smoothed distance along it (see Tracker).
-        tracker.update(r, m, la, lo, spd, loc.hasBearing() ? loc.getBearing() : Double.NaN,
-                fresh ? SystemClock.elapsedRealtimeNanos() : 0);
+        Route.Match m = tracker.update(r, la, lo, spd,
+                loc.hasBearing() ? loc.getBearing() : Double.NaN,
+                fresh ? loc.getElapsedRealtimeNanos() : 0);
         double along = tracker.along;
         double rem = Math.max(0, r.totalDist - along);
 
@@ -585,7 +581,7 @@ public class NavService extends Service {
                     if (!navigating || route != r) return;
                     rerouting = false;
                     route = nr;
-                    hintSeg = -1;
+                    tracker.reset();
                     offCount = 0;
                     awayCount = 0;
                     uiMsg = "";

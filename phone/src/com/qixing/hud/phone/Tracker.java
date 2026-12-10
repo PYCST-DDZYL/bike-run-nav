@@ -25,25 +25,32 @@ final class Tracker {
     boolean snapped;
 
     private Route route;
+    private Route.Match match;
     private long lastNs;
     private final double[] a = new double[3], b = new double[3];
 
     void reset() {
         route = null;
+        match = null;
         along = -1;
+        lastNs = 0;
     }
 
     /**
-     * @param m      the fix projected onto the route
      * @param spd    ground speed from GPS, m/s
      * @param gpsBrg GPS heading in degrees, or NaN when there is none
      * @param nowNs  monotonic time of this fix in nanoseconds
      */
-    void update(Route r, Route.Match m, double la, double lo, double spd, double gpsBrg, long nowNs) {
+    Route.Match update(Route r, double la, double lo, double spd, double gpsBrg, long nowNs) {
+        // A refresh may update the HUD clock or GPS indicator, but it is not a new position.
+        if (r == route && match != null && nowNs == 0) return match;
         if (r != route) {
+            reset();
             route = r;
-            along = -1;
         }
+        Route.Match m = r.project(la, lo, match == null ? -1 : match.seg,
+                spd > 2 ? gpsBrg : Double.NaN);
+        match = m;
         double routeBrg = bearingAround(r, m.along);
         // Riding the route the wrong way (turned back): predict backwards and keep the GPS heading.
         boolean backwards = !Double.isNaN(gpsBrg) && spd > 2 && angle(gpsBrg, routeBrg) > 120;
@@ -73,6 +80,7 @@ final class Tracker {
             lon = lo;
             brg = !Double.isNaN(gpsBrg) && spd > 1.5 ? gpsBrg : routeBrg;
         }
+        return m;
     }
 
     /**
