@@ -19,6 +19,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.util.Log;
 
 import com.qixing.hud.common.Proto;
@@ -62,13 +63,14 @@ public class HudService extends Service {
 
     static volatile Listener listener;
 
-    final HudState st = new HudState();
+    volatile HudState st = new HudState();
 
     private static final class Conn {
         final Closeable sock;
         final InputStream in;
         final OutputStream out;
         final String kind;
+        volatile long lastRx = SystemClock.elapsedRealtime();
 
         Conn(Closeable s, InputStream in, OutputStream out, String kind) {
             this.sock = s;
@@ -86,7 +88,6 @@ public class HudService extends Service {
     }
 
     private final AtomicReference<Conn> active = new AtomicReference<>();
-    private volatile long lastRx;
     private volatile boolean running;
     private static final int MAX_LINE = 2 * 1024 * 1024;
     private final VoicePlayer voice = new VoicePlayer();
@@ -164,11 +165,12 @@ public class HudService extends Service {
     // ------------------------------------------------------------------ connection
 
     private void runConn(Conn c) {
-        synchronized (st) {
-            st.connected = true;
-            st.kind = c.kind;
-        }
-        lastRx = System.currentTimeMillis();
+        // The first route and state are replayed by the phone. Until then, keep the previous
+        // connection's turn and geometry out of the HUD, even if the new phone reuses a route id.
+        HudState session = new HudState();
+        session.connected = true;
+        session.kind = c.kind;
+        st = session;
         Log.i(TAG, "connected via " + c.kind);
         if ("bt".equals(c.kind)) saveBtAddr(c);
         notifyUpdate(null);
@@ -180,7 +182,7 @@ public class HudService extends Service {
             boolean skipping = false;
             int b;
             while (running && (b = in.read()) != -1) {
-                lastRx = System.currentTimeMillis();
+                c.lastRx = SystemClock.elapsedRealtime();
                 if (b != '\n') {
                     // Lines over 2 MB cannot be real phone data: drop them instead of risking memory.
                     if (skipping) continue;
@@ -204,18 +206,19 @@ public class HudService extends Service {
                     voice.play(line); // voice clips are not HUD state
                     continue;
                 }
-                String type = st.apply(line);
+                String type = session.apply(line);
                 if (type != null) notifyUpdate(type);
             }
         } catch (Throwable e) {
             Log.i(TAG, "link closed: " + e);
         } finally {
             c.close();
-            active.compareAndSet(c, null);
-            synchronized (st) {
-                st.connected = false;
-                st.kind = "";
+            // Mark only this session disconnected, before another transport can take over.
+            synchronized (session) {
+                session.connected = false;
+                session.kind = "";
             }
+            active.compareAndSet(c, null);
             notifyUpdate(null);
         }
     }
@@ -407,13 +410,13 @@ public class HudService extends Service {
         long lastWifiCheck = 0;
         while (running) {
             Conn c = active.get();
-            long now = System.currentTimeMillis();
-            if (c != null && now - lastRx > 9000) {
+            long now = SystemClock.elapsedRealtime();
+            if (c != null && now - c.lastRx > 9000) {
                 Log.i(TAG, "no data from phone, reconnecting");
                 c.close();
             }
             // The glasses switch Wi-Fi off to save power; we need it to reach the phone's hotspot.
-            if (c == null && now - lastWifiCheck > 20000) {
+            if (c == null && (lastWifiCheck == 0 || now - lastWifiCheck > 20000)) {
                 lastWifiCheck = now;
                 keepWifiOn();
             }
@@ -558,12 +561,14 @@ public class HudService extends Service {
             boolean nav, arr;
             String key;
             double md;
-            synchronized (st) {
-                nav = st.nav;
-                arr = st.arr;
-                md = st.mdist;
-                key = st.srid + ":" + st.mlat + ":" + st.mlon;
+            HudState current = st;
+            synchronized (current) {
+                nav = current.connected && current.nav;
+                arr = nav && current.arr;
+                md = current.mdist;
+                key = current.srid + ":" + current.mlat + ":" + current.mlon;
             }
+            if (!nav) lastWakeKey = "";
             if (nav && !prevNav) {
                 wake();
                 showHud();

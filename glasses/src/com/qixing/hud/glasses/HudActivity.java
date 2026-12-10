@@ -49,8 +49,8 @@ public class HudActivity extends Activity implements HudService.Listener {
             HudService s = HudService.I;
             boolean nav = false;
             if (s != null) {
-                synchronized (s.st) {
-                    HudState st = s.st;
+                HudState st = s.st;
+                synchronized (st) {
                     // Power-saving: let the screen sleep on long stretches; it wakes before the next turn.
                     boolean quiet = st.eco && !st.arr && st.msg.isEmpty() && st.mdist > HudService.ECO_DIST;
                     nav = st.connected && st.nav && !quiet;
