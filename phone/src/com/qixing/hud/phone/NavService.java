@@ -235,6 +235,7 @@ public class NavService extends Service {
 
     void startNav(Route r, boolean sim) {
         h.post(() -> {
+            h.removeCallbacks(simTick);
             route = r;
             navigating = true;
             simulating = sim;
@@ -243,6 +244,9 @@ public class NavService extends Service {
             tracker.reset();
             offCount = 0;
             awayCount = 0;
+            rejected = 0;
+            speedAvg = 0;
+            lastRerouteAt = 0;
             offAnnounced = false;
             rerouteFailSpoken = false;
             msgUntil = 0;
@@ -269,7 +273,6 @@ public class NavService extends Service {
             if (sim) {
                 simAlong = 0;
                 simTicks = 0;
-                h.removeCallbacks(simTick);
                 h.post(simTick);
             } else if (last != null) {
                 // Initialize the new route from the current fix without treating it as a new fix.
@@ -281,18 +284,8 @@ public class NavService extends Service {
     void stopNav() {
         h.post(() -> {
             boolean was = navigating;
-            clearResume();
-            navigating = false;
-            simulating = false;
-            route = null;
-            arrived = false;
-            rerouting = false;
-            h.removeCallbacks(simTick);
-            if (cpuLock.isHeld()) cpuLock.release();
-            link.sendRoute("{\"type\":\"route\",\"rid\":-1,\"pts\":[]}");
-            sendIdle();
+            stopNavNow();
             if (was) speak(L.t("导航已结束", "Navigation ended."));
-            updateNotif(idleTitle(), idleText());
         });
     }
 
@@ -319,6 +312,7 @@ public class NavService extends Service {
                 l.setLongitude(tmp[1] + 120 * Math.sin(b) / (111320.0 * Math.cos(Math.toRadians(tmp[0]))));
             }
             processNav(l, true);
+            if (!simulating) return;
             // Keep ticking at the end point so the arrival screen times out like a real ride.
             if (simAlong > r.totalDist) simAlong = r.totalDist;
             h.postDelayed(this, 1000);
@@ -455,7 +449,8 @@ public class NavService extends Service {
             boolean away = acc < 60 && tracker.movingAway(r, m, la, lo, spd,
                     loc.hasBearing() ? loc.getBearing() : Double.NaN, Math.max(AWAY_OFF, acc));
             awayCount = away ? awayCount + 1 : 0;
-            if ((offCount >= 3 || awayCount >= AWAY_FIXES) && !rerouting && SystemClock.elapsedRealtime() - lastRerouteAt > 12000) {
+            if ((offCount >= 3 || awayCount >= AWAY_FIXES) && !rerouting
+                    && (lastRerouteAt == 0 || SystemClock.elapsedRealtime() - lastRerouteAt > 12000)) {
                 reroute(la, lo);
             }
         }
@@ -577,11 +572,13 @@ public class NavService extends Service {
     }
 
     private void stopNavNow() {
-        clearResume();
+        // A preview may run while an unfinished real ride is saved for later.
+        if (navigating && !simulating) clearResume();
         navigating = false;
         simulating = false;
         route = null;
         arrived = false;
+        rerouting = false;
         h.removeCallbacks(simTick);
         if (cpuLock.isHeld()) cpuLock.release();
         link.sendRoute("{\"type\":\"route\",\"rid\":-1,\"pts\":[]}");
@@ -604,7 +601,7 @@ public class NavService extends Service {
             try {
                 Route nr = Router.fetch(la, lo, dLat, dLon, dName);
                 h.post(() -> {
-                    if (!navigating || route != r) return;
+                    if (!navigating || arrived || route != r) return;
                     rerouting = false;
                     route = nr;
                     tracker.reset();
@@ -623,7 +620,7 @@ public class NavService extends Service {
                 });
             } catch (Exception e) {
                 h.post(() -> {
-                    if (!navigating || route != r) return;
+                    if (!navigating || arrived || route != r) return;
                     rerouting = false;
                     uiMsg = L.t("重新规划失败，请检查手机网络", "Rerouting failed. Check the network.");
                     msgUntil = SystemClock.elapsedRealtime() + 8000;
