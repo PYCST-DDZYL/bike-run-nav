@@ -47,7 +47,7 @@ public class NavService extends Service {
 
     // State read by the UI (written on the nav thread).
     volatile Location last;
-    volatile long lastGpsFixAt;
+    private volatile long lastGpsFixNs;
     volatile Route route;
     volatile boolean navigating, simulating, arrived, rerouting;
     volatile String uiAction = "", uiRoad = "", uiMsg = "";
@@ -193,16 +193,37 @@ public class NavService extends Service {
         } catch (Exception e) {
             Log.w(TAG, "network location: " + e);
         }
+        Location seed = cachedStartFix();
+        if (seed != null) h.post(() -> {
+            // A provider callback may already have delivered a live fix during startup.
+            if (last == null) last = seed;
+        });
+    }
+
+    private Location cachedStartFix() {
+        Location gps = lastKnown(LocationManager.GPS_PROVIDER);
+        if (usableStartFix(gps)) return gps;
+        Location network = lastKnown(LocationManager.NETWORK_PROVIDER);
+        if (gps == null || usableStartFix(network)) return network;
+        // Simulations can still start from an old fix. Use whichever was recorded last.
+        if (network != null && network.getElapsedRealtimeNanos() > gps.getElapsedRealtimeNanos())
+            return network;
+        return gps;
+    }
+
+    private Location lastKnown(String provider) {
         try {
-            Location l = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER);
-            if (l == null) l = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
-            if (l != null) last = l;
+            Location fix = lm.getLastKnownLocation(provider);
+            if (fix == null) return null;
+            long time = fix.getElapsedRealtimeNanos();
+            return time > 0 && time <= SystemClock.elapsedRealtimeNanos() ? fix : null;
         } catch (Exception ignored) {
+            return null;
         }
     }
 
     boolean gpsGood() {
-        return lastGpsFixAt > 0 && SystemClock.elapsedRealtime() - lastGpsFixAt < 5000;
+        return FixTiming.recent(lastGpsFixNs, SystemClock.elapsedRealtimeNanos(), FixTiming.GPS_GOOD_MAX_MS);
     }
 
     void setVoice(boolean on) {
@@ -330,15 +351,20 @@ public class NavService extends Service {
 
     /** A position recent and precise enough to start a route from. */
     boolean hasFreshFix() {
-        Location l = last;
-        if (l == null) return false;
-        double age = ageSec(l);
-        return age >= 0 && age < 30 && (!l.hasAccuracy() || l.getAccuracy() <= 100);
+        return usableStartFix(last);
+    }
+
+    private static boolean usableStartFix(Location l) {
+        return l != null && (!l.hasAccuracy() || l.getAccuracy() <= 100)
+                && FixTiming.recent(l.getElapsedRealtimeNanos(), SystemClock.elapsedRealtimeNanos(),
+                        FixTiming.START_MAX_MS);
     }
 
     private void onLocation(Location loc, boolean gps) {
+        long fixNs = loc.getElapsedRealtimeNanos();
+        if (!FixTiming.recent(fixNs, SystemClock.elapsedRealtimeNanos(), FixTiming.LIVE_MAX_MS)) return;
         Location previous = last;
-        if (previous != null && loc.getElapsedRealtimeNanos() <= previous.getElapsedRealtimeNanos()) {
+        if (previous != null && fixNs <= previous.getElapsedRealtimeNanos()) {
             // Providers can deliver an older cached fix after a newer one. It must not move the
             // rider backwards or count twice toward an off-route decision.
             return;
@@ -362,7 +388,7 @@ public class NavService extends Service {
             }
         }
         rejected = 0;
-        if (gps) lastGpsFixAt = SystemClock.elapsedRealtime();
+        if (gps) lastGpsFixNs = fixNs;
         loc = withMotion(loc);
         last = loc;
         if (simulating) return;

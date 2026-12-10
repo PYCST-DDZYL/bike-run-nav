@@ -22,7 +22,7 @@ trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/tests"
 mapfile -t sources < <(find "$root/common/src" "$root/phone/src" "$root/glasses/src" "$root/tests" -name '*.java')
 javac -encoding UTF-8 --release 8 -classpath "$jar" -d "$stage/tests" "${sources[@]}"
-for test in CoordinatesTest WavTest PolylineTest SearchBoundsTest RouteQualityTest SavedRouteStoreTest GeoDateLineTest; do
+for test in CoordinatesTest WavTest PolylineTest SearchBoundsTest RouteQualityTest SavedRouteStoreTest GeoDateLineTest FixTimingTest; do
     java -cp "$stage/tests" "com.qixing.hud.phone.$test"
 done
 
