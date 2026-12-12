@@ -81,6 +81,7 @@ build.ps1 不依赖 Gradle 的构建脚本（aapt2 + javac + d8 + apksigner）
    adb shell appops set com.qixing.hud.glasses SYSTEM_ALERT_WINDOW allow
    adb shell dumpsys deviceidle whitelist +com.qixing.hud.glasses
    adb shell pm grant com.qixing.hud.glasses android.permission.BLUETOOTH_CONNECT
+   adb shell pm grant com.qixing.hud.glasses android.permission.BLUETOOTH_ADVERTISE
    ```
 2. 把 `qixing-phone.apk` 装到手机上。可以直接装，也可以用手机浏览器打开眼镜上显示的地址下载。
 3. 手机打开「骑行导航」，权限全部允许，并允许"忽略电池优化"。

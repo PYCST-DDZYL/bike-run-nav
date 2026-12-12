@@ -50,6 +50,7 @@ Download both APKs from the [latest release](https://github.com/PYCST-DDZYL/qixi
    adb shell appops set com.qixing.hud.glasses SYSTEM_ALERT_WINDOW allow
    adb shell dumpsys deviceidle whitelist +com.qixing.hud.glasses
    adb shell pm grant com.qixing.hud.glasses android.permission.BLUETOOTH_CONNECT
+   adb shell pm grant com.qixing.hud.glasses android.permission.BLUETOOTH_ADVERTISE
    ```
 2. Install `qixing-phone.apk` on the phone. You can also open the address shown on the glasses in the phone's browser and download it from there.
 3. Open the phone app, allow every permission it asks for, and allow "ignore battery optimization".

@@ -72,7 +72,15 @@ final class HudView extends View {
                     s.mdist = Math.max(0, s.mdist - d);
                     s.rem = Math.max(0, s.rem - d);
                 }
-                if (!s.connected) drawWaiting(c, svc.localIp);
+                // A dropped link usually comes back within seconds (the watchdog redials at once).
+                // Keep the last turn on screen meanwhile instead of blanking it; only a long outage
+                // falls back to the waiting screen. Nothing is extrapolated while the link is down.
+                // Counted from the last navigation report, so a link that keeps opening and dying
+                // without sending anything cannot keep an old turn up for ever.
+                boolean holding = !s.connected && s.nav && !s.arr && s.stateAt > 0
+                        && System.currentTimeMillis() - s.stateAt < HOLD_MS;
+                if (holding) drawNav(c, s);
+                else if (!s.connected) drawWaiting(c, svc.localIp);
                 else if (s.nav && s.arr) drawArrived(c, s);
                 else if (s.nav) drawNav(c, s);
                 else drawIdle(c, s);
@@ -140,6 +148,9 @@ final class HudView extends View {
         drawCentered(c, hm.format(new Date()), 600, 34, GD, false);
     }
 
+    /** How long the last turn stays on screen after the phone link drops. */
+    static final long HOLD_MS = 30000;
+
     private void drawNav(Canvas c, HudState s) {
         drawStatus(c, s);
 
@@ -179,7 +190,7 @@ final class HudView extends View {
         // Bottom bar.
         fill.setColor(GDD);
         c.drawRect(0, 572, 480, 574, fill);
-        String spd = String.valueOf(Math.round(s.spd * 3.6));
+        String spd = s.connected ? String.valueOf(Math.round(s.spd * 3.6)) : "--";
         txt.setTypeface(Typeface.DEFAULT_BOLD);
         txt.setTextSize(46);
         txt.setColor(G);
@@ -203,6 +214,15 @@ final class HudView extends View {
         txt.setTypeface(Typeface.DEFAULT);
         txt.setTextSize(20);
         txt.setColor(GD);
+        if (!s.connected) {
+            // Bright, so the rider knows the turn shown is the last one received.
+            txt.setColor(G);
+            c.drawText(L.t("○ 手机断开，重连中…", "○ Phone lost, reconnecting…"), 14, 26, txt);
+            txt.setColor(GD);
+            String t = hm.format(new Date());
+            c.drawText(t, 466 - txt.measureText(t), 26, txt);
+            return;
+        }
         String k = "bt".equals(s.kind) ? L.t("蓝牙", "Bluetooth") : L.t("热点", "Wi-Fi");
         String left = "● " + k + (s.sim ? L.t(" · 模拟", " · sim") : "") + (s.gps ? "" : L.t(" · GPS信号弱", " · weak GPS"));
         c.drawText(left, 14, 26, txt);
