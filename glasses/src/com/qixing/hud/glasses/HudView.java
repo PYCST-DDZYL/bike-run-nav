@@ -126,17 +126,13 @@ final class HudView extends View {
         drawClock(c);
     }
 
+    /** Connected, no ride: only the corners; the screen stays free for the map once a ride starts. */
     private void drawIdle(Canvas c, HudState s) {
         drawStatus(c, s);
-        drawCentered(c, L.t("骑行导航", "Bike Nav HUD"), 170, 50, G, true);
-        drawCentered(c, L.t("已连接手机", "Phone connected"), 230, 32, G, false);
-        drawCentered(c, L.t("在手机上搜索目的地并开始导航", "Search a destination on the phone"), 280, 24, GD, false);
-        if (s.hasPos) {
-            String spd = String.valueOf(Math.round(s.spd * 3.6));
-            drawCentered(c, spd, 450, 110, G, true);
-            drawCentered(c, "km/h", 500, 28, GD, false);
-        }
-        drawCentered(c, hm.format(new Date()), 600, 34, GD, false);
+        float cx = 240, cy = 330;
+        drawMe(c, cx, cy, GD);
+        drawCentered(c, L.t("在手机上选目的地", "Pick a destination on the phone"), cy + 70, 20, GDD, false);
+        drawCorners(c, s, false);
     }
 
     private void drawArrived(Canvas c, HudState s) {
@@ -145,89 +141,98 @@ final class HudView extends View {
         drawCentered(c, L.t("已到达目的地", "You have arrived"), 340, 44, G, true);
         String d = s.dest.isEmpty() ? s.routeDest : s.dest;
         drawCentered(c, ellipsize(d, 440, 30), 400, 30, GD, false);
-        drawCentered(c, hm.format(new Date()), 600, 34, GD, false);
     }
 
     /** How long the last turn stays on screen after the phone link drops. */
     static final long HOLD_MS = 30000;
 
     private void drawNav(Canvas c, HudState s) {
-        drawStatus(c, s);
+        // The map is the screen; everything else is small and sits on top of it.
+        drawMap(c, s, new RectF(0, 0, 480, 640));
 
-        // Turn arrow.
-        drawManeuver(c, s.man, s.exit, new RectF(14, 40, 174, 200));
-
-        // Distance to the turn.
+        // Next turn: a compact card in the top-left corner.
+        fill.setColor(Color.BLACK);
+        c.drawRect(0, 0, 480, 104, fill);
+        c.save();
+        c.translate(8, 30);
+        c.scale(0.45f, 0.45f);
+        drawManeuver(c, s.man, s.exit, new RectF(0, 0, 160, 160));
+        c.restore();
         String[] du = distParts(s.mdist);
-        txt.setTypeface(Typeface.DEFAULT_BOLD);
-        txt.setTextSize(s.mdist >= 10000 ? 72 : 92);
-        txt.setColor(G);
-        float x = 190;
-        c.drawText(du[0], x, 125, txt);
-        float w = txt.measureText(du[0]);
-        txt.setTypeface(Typeface.DEFAULT);
-        txt.setTextSize(38);
-        c.drawText(du[1], x + w + 8, 125, txt);
-
-        // Action and road.
-        String act = s.mdist > 2000 && "straight".equals(s.man) ? L.t("沿当前道路直行", "Continue straight") : s.act;
-        // English actions run longer than Chinese ones: step the size down before cutting the text.
-        float as = fitSize(act, 280, 40, 34, 28);
-        txt.setTypeface(Typeface.DEFAULT_BOLD);
-        drawLeft(c, ellipsize(act, 280, as), x, 185, as, G, true);
-        drawLeft(c, ellipsize(s.road, 452, 32), 16, 248, 32, G, false);
-
-        // Map.
-        drawMap(c, s, new RectF(0, 268, 480, 568));
-
-        // Message overlay (rerouting etc.).
-        if (!s.msg.isEmpty()) {
-            fill.setColor(Color.BLACK);
-            c.drawRect(0, 272, 480, 318, fill);
-            drawCentered(c, ellipsize(s.msg, 460, 28), 306, 28, G, true);
-        }
-
-        // Bottom bar.
-        fill.setColor(GDD);
-        c.drawRect(0, 572, 480, 574, fill);
-        String spd = s.connected ? String.valueOf(Math.round(s.spd * 3.6)) : "--";
         txt.setTypeface(Typeface.DEFAULT_BOLD);
         txt.setTextSize(46);
         txt.setColor(G);
-        c.drawText(spd, 16, 625, txt);
+        float x = 90;
+        c.drawText(du[0], x, 72, txt);
+        float w = txt.measureText(du[0]);
+        txt.setTypeface(Typeface.DEFAULT);
+        txt.setTextSize(24);
+        c.drawText(du[1], x + w + 6, 72, txt);
+        String act = s.mdist > 2000 && "straight".equals(s.man) ? L.t("沿当前道路直行", "Continue straight") : s.act;
+        String line = s.road.isEmpty() ? act : act + " · " + s.road;
+        drawLeft(c, ellipsize(line, 380, 22), x, 98, 22, G, false);
+        fill.setColor(GDD);
+        c.drawRect(0, 104, 480, 106, fill);
+
+        // Message (rerouting etc.) just under the card.
+        if (!s.msg.isEmpty()) {
+            fill.setColor(Color.BLACK);
+            c.drawRect(0, 108, 480, 146, fill);
+            drawCentered(c, ellipsize(s.msg, 460, 24), 136, 24, G, true);
+        }
+
+        drawStatus(c, s);
+        drawCorners(c, s, true);
+    }
+
+    /** Bottom corners: speed on the left; distance left, time left and arrival time on the right. */
+    private void drawCorners(Canvas c, HudState s, boolean ride) {
+        fill.setColor(Color.BLACK);
+        c.drawRect(0, 606, 480, 640, fill);
+        txt.setTypeface(Typeface.DEFAULT_BOLD);
+        txt.setTextSize(24);
+        txt.setColor(G);
+        String spd = s.connected && s.hasPos ? String.valueOf(Math.round(s.spd * 3.6)) : "--";
+        c.drawText(spd, 10, 632, txt);
         float sw = txt.measureText(spd);
         txt.setTypeface(Typeface.DEFAULT);
+        txt.setTextSize(16);
+        txt.setColor(GD);
+        c.drawText("km/h", 10 + sw + 4, 632, txt);
+        if (!ride) return;
+        StringBuilder r = new StringBuilder(Geo.fmtDist(s.rem).replace(" ", ""));
+        if (s.eta > 0) {
+            long min = Math.max(0, Math.round((s.eta - System.currentTimeMillis()) / 60000.0));
+            r.append(" · ").append(min >= 60 ? min / 60 + L.t("小时", "h") + (min % 60) + L.t("分", "m") : min + L.t("分钟", " min"));
+            r.append(" · ").append(L.en ? hm.format(new Date(s.eta)) : hm.format(new Date(s.eta)) + "到");
+        }
         txt.setTextSize(20);
-        c.drawText("km/h", 16 + sw + 6, 625, txt);
-        txt.setTextSize(28);
-        txt.setTypeface(Typeface.DEFAULT);
-        String rem = Geo.fmtDist(s.rem).replace(" ", "");
-        c.drawText(rem, 180, 622, txt);
-        String eta = s.eta > 0 ? (L.en ? "ETA " + hm.format(new Date(s.eta)) : hm.format(new Date(s.eta)) + "到") : "";
-        float ew = txt.measureText(eta);
-        c.drawText(eta, 470 - ew, 622, txt);
+        txt.setColor(G);
+        String t = r.toString();
+        c.drawText(t, 470 - txt.measureText(t), 631, txt);
     }
 
     // ------------------------------------------------------------------ parts
 
+    /** Top corners: link state on the left (small), clock on the right. */
     private void drawStatus(Canvas c, HudState s) {
         txt.setTypeface(Typeface.DEFAULT);
-        txt.setTextSize(20);
-        txt.setColor(GD);
+        txt.setTextSize(16);
+        String left;
         if (!s.connected) {
             // Bright, so the rider knows the turn shown is the last one received.
             txt.setColor(G);
-            c.drawText(L.t("○ 手机断开，重连中…", "○ Phone lost, reconnecting…"), 14, 26, txt);
+            left = L.t("○ 重连中…", "○ Reconnecting…");
+        } else {
             txt.setColor(GD);
-            String t = hm.format(new Date());
-            c.drawText(t, 466 - txt.measureText(t), 26, txt);
-            return;
+            String k = "bt".equals(s.kind) ? L.t("蓝牙", "BT") : L.t("热点", "Wi-Fi");
+            left = "● " + k + (s.sim ? L.t(" · 模拟", " · sim") : "") + (s.gps ? "" : L.t(" · GPS弱", " · weak GPS"));
         }
-        String k = "bt".equals(s.kind) ? L.t("蓝牙", "Bluetooth") : L.t("热点", "Wi-Fi");
-        String left = "● " + k + (s.sim ? L.t(" · 模拟", " · sim") : "") + (s.gps ? "" : L.t(" · GPS信号弱", " · weak GPS"));
-        c.drawText(left, 14, 26, txt);
+        fill.setColor(Color.BLACK);
+        c.drawText(left, 8, 20, txt);
+        txt.setColor(GD);
         String t = hm.format(new Date());
-        c.drawText(t, 466 - txt.measureText(t), 26, txt);
+        c.drawText(t, 472 - txt.measureText(t), 20, txt);
     }
 
     private void drawClock(Canvas c) {
@@ -244,54 +249,58 @@ final class HudView extends View {
         boolean fresh = s.srid == s.rid; // a new route can arrive a moment before the matching state
         c.save();
         c.clipRect(area);
-        float cx = area.centerX(), cy = area.top + area.height() * 0.78f;
-        double mpp = zoomIn ? 0.55 : (s.mdist < 250 ? 0.8 : 1.6); // metres per pixel
+        float cx = area.centerX(), cy = area.top + area.height() * 0.74f;
+        // Zoom in as the turn gets close, so the junction fills the view when it matters.
+        double mpp = zoomIn ? 0.45 : s.mdist < 150 ? 0.45 : s.mdist < 300 ? 0.8 : 1.6; // metres per pixel
         double b = Math.toRadians(s.brg);
         double cb = Math.cos(b), sb = Math.sin(b);
         double maxR = Math.max(area.width(), area.height()) * mpp * 1.3;
 
-        // Traveled part (dim) ends at my position; the rest (bright) starts there.
-        int split = fresh ? Math.max(0, Math.min(n - 1, s.seg + 1)) : 0;
-        drawPolyline(c, s, 0, split, s.lat, s.lon, cx, cy, mpp, cb, sb, maxR, GDD, 10, -1, cx, cy);
-        drawPolyline(c, s, split, n, s.lat, s.lon, cx, cy, mpp, cb, sb, maxR, G, 12, 1, cx, cy);
-
-        // Upcoming maneuver points only.
-        stroke.setColor(G);
-        stroke.setStrokeWidth(4);
-        for (int i = 0; i < s.slat.length; i++) {
-            if (fresh && i < s.salong.length && s.salong[i] < s.along - 2) continue;
-            Geo.toXY(s.lat, s.lon, s.slat[i], s.slon[i], xy);
-            if (Math.hypot(xy[0], xy[1]) > maxR) continue;
-            float px = (float) (cx + (xy[0] * cb - xy[1] * sb) / mpp);
-            float py = (float) (cy - (xy[0] * sb + xy[1] * cb) / mpp);
-            boolean isNext = Math.abs(s.slat[i] - s.mlat) < 1e-6 && Math.abs(s.slon[i] - s.mlon) < 1e-6;
-            if (isNext) {
-                fill.setColor(G);
-                c.drawCircle(px, py, 11, fill);
-            } else {
-                c.drawCircle(px, py, 7, stroke);
+        // Only the next junction is drawn, and only once it is close: its other roads as thin dim
+        // stubs, so a crossroads reads as a crossroads and the bright branch is the one to take.
+        // Every other junction stays off the screen.
+        boolean nearTurn = fresh && s.mdist < 200;
+        if (nearTurn) {
+            stroke.setColor(GD);
+            stroke.setStrokeWidth(4);
+            double stub = 80 * mpp; // about 80 px on screen
+            for (int i = 0; i < s.xlat.length; i++) {
+                if (Geo.dist(s.mlat, s.mlon, s.xlat[i], s.xlon[i]) > 25) continue;
+                Geo.toXY(s.lat, s.lon, s.xlat[i], s.xlon[i], xy);
+                double br = Math.toRadians(s.xbrg[i]);
+                double ex = xy[0] + stub * Math.sin(br), ey = xy[1] + stub * Math.cos(br);
+                c.drawLine((float) (cx + (xy[0] * cb - xy[1] * sb) / mpp), (float) (cy - (xy[0] * sb + xy[1] * cb) / mpp),
+                        (float) (cx + (ex * cb - ey * sb) / mpp), (float) (cy - (ex * sb + ey * cb) / mpp), stroke);
             }
         }
 
-        // Me.
-        path.reset();
-        path.moveTo(cx, cy - 22);
-        path.lineTo(cx + 15, cy + 14);
-        path.lineTo(cx, cy + 6);
-        path.lineTo(cx - 15, cy + 14);
-        path.close();
-        fill.setColor(Color.BLACK);
-        stroke.setColor(Color.BLACK);
-        stroke.setStrokeWidth(8);
-        c.drawPath(path, stroke);
-        fill.setColor(G);
-        c.drawPath(path, fill);
+        // The route: dim behind me; ahead only up to a short way past the next turn, so the line
+        // shows which branch to take without the rest of the ride cluttering the view.
+        int split = fresh ? Math.max(0, Math.min(n - 1, s.seg + 1)) : 0;
+        int end = n;
+        if (fresh) {
+            double d = Geo.dist(s.lat, s.lon, s.rlat[split], s.rlon[split]);
+            double limit = s.mdist + 70 * mpp + 20;
+            for (int i = split + 1; i < n; i++) {
+                if (d > limit) {
+                    end = i;
+                    break;
+                }
+                d += Geo.dist(s.rlat[i - 1], s.rlon[i - 1], s.rlat[i], s.rlon[i]);
+            }
+        }
+        drawPolyline(c, s, Math.max(0, split - 40), split, s.lat, s.lon, cx, cy, mpp, cb, sb, maxR, GDD, 6, -1, cx, cy);
+        drawPolyline(c, s, split, end, s.lat, s.lon, cx, cy, mpp, cb, sb, maxR, G, 8, 1, cx, cy);
 
-        // Scale hint.
-        txt.setTypeface(Typeface.DEFAULT);
-        txt.setTextSize(18);
-        txt.setColor(GDD);
-        c.drawText(Math.round(100 / mpp) + "px=100m", area.left + 8, area.bottom - 8, txt);
+        // The next turn: one small dot.
+        if (fresh && s.mdist < 1500) {
+            Geo.toXY(s.lat, s.lon, s.mlat, s.mlon, xy);
+            fill.setColor(G);
+            c.drawCircle((float) (cx + (xy[0] * cb - xy[1] * sb) / mpp), (float) (cy - (xy[0] * sb + xy[1] * cb) / mpp), 7, fill);
+        }
+
+        drawMe(c, cx, cy, G);
+
         c.restore();
     }
 
@@ -325,6 +334,21 @@ final class HudView extends View {
         stroke.setColor(color);
         stroke.setStrokeWidth(width);
         c.drawPath(path, stroke);
+    }
+
+    /** My position: an arrowhead pointing the way I ride (the map turns with me). */
+    private void drawMe(Canvas c, float cx, float cy, int color) {
+        path.reset();
+        path.moveTo(cx, cy - 22);
+        path.lineTo(cx + 15, cy + 14);
+        path.lineTo(cx, cy + 6);
+        path.lineTo(cx - 15, cy + 14);
+        path.close();
+        stroke.setColor(Color.BLACK);
+        stroke.setStrokeWidth(8);
+        c.drawPath(path, stroke);
+        fill.setColor(color);
+        c.drawPath(path, fill);
     }
 
     /** Big turn arrow inside r. */

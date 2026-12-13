@@ -25,6 +25,9 @@ final class Route {
     int id;
     double[] lat, lon, cum;
     final List<Step> steps = new ArrayList<>();
+    /** Roads that meet the route at its junctions but are not taken: {lat, lon, bearing}. */
+    final List<double[]> sideRoads = new ArrayList<>();
+    static final int MAX_SIDE_ROADS = 4000;
     double totalDist, totalDur;
     String destName = "";
     double destLat, destLon;

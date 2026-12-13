@@ -50,7 +50,8 @@ public class NavService extends Service {
     private volatile long lastGpsFixNs;
     volatile Route route;
     volatile boolean navigating, simulating, arrived, rerouting;
-    volatile String uiAction = "", uiRoad = "", uiMsg = "";
+    volatile String uiAction = "", uiRoad = "", uiMsg = "", uiMan = "";
+    volatile int uiExit;
     volatile double uiMdist, uiRem;
     volatile long uiEta;
     volatile boolean voiceOn = true;
@@ -253,6 +254,8 @@ public class NavService extends Service {
             notifTitle = null;
             prompts.clear();
             uiAction = "";
+            uiMan = "";
+            uiExit = 0;
             uiRoad = "";
             uiMdist = 0;
             uiRem = r.totalDist;
@@ -515,6 +518,8 @@ public class NavService extends Service {
         double brg = tracker.brg;
 
         uiAction = act;
+        uiMan = code;
+        uiExit = exit;
         uiRoad = road;
         uiMdist = mdist;
         uiRem = rem;
@@ -652,7 +657,14 @@ public class NavService extends Service {
                 a.put(Math.round(s.along));
                 st.put(a);
             }
-            sb.append(st.toString()).append('}');
+            sb.append(st.toString());
+            sb.append(",\"x\":[");
+            for (int i = 0; i < r.sideRoads.size(); i++) {
+                double[] x = r.sideRoads.get(i);
+                if (i > 0) sb.append(',');
+                sb.append(String.format(Locale.US, "[%.6f,%.6f,%d]", x[0], x[1], Math.round(x[2])));
+            }
+            sb.append("]}");
             link.sendRoute(sb.toString());
         } catch (Exception e) {
             Log.w(TAG, "route: " + e);

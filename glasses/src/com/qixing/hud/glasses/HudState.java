@@ -11,6 +11,8 @@ final class HudState implements Cloneable {
     int rid = -1;
     double[] rlat = new double[0], rlon = new double[0];
     double[] slat = new double[0], slon = new double[0], salong = new double[0];
+    /** Side roads at the route's junctions: position and bearing of each road not taken. */
+    double[] xlat = new double[0], xlon = new double[0], xbrg = new double[0];
     String routeDest = "";
 
     boolean nav, sim, gps, arr, hasPos, eco;
@@ -68,6 +70,18 @@ final class HudState implements Cloneable {
                 slat = sa;
                 slon = so;
                 salong = sd;
+                JSONArray x = j.optJSONArray("x");
+                int k = x == null ? 0 : x.length();
+                double[] xa = new double[k], xo = new double[k], xb = new double[k];
+                for (int i = 0; i < k; i++) {
+                    JSONArray q = x.getJSONArray(i);
+                    xa[i] = q.getDouble(0);
+                    xo[i] = q.getDouble(1);
+                    xb[i] = q.getDouble(2);
+                }
+                xlat = xa;
+                xlon = xo;
+                xbrg = xb;
                 return type;
             }
             if ("state".equals(type)) {

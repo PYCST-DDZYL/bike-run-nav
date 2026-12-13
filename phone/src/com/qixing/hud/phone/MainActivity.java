@@ -24,6 +24,7 @@ import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.database.DataSetObserver;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
@@ -58,8 +59,10 @@ public class MainActivity extends Activity {
     private BaseAdapter adapter;
     private Location nearLoc;
     private final List<Search.Place> places = new ArrayList<>();
-    private TextView statusText, info, navMode, navBig, navSmall, navWarning, stopBtn, settingsBtn, clearBtn;
-    private GradientDrawable statusDot;
+    private TextView glassesVal, gpsVal, info, navMode, navBig, navSmall, navWarning, stopBtn, settingsBtn, clearBtn;
+    private GradientDrawable glassesDot, gpsDot;
+    private TurnArrow navArrow;
+    private View emptyCard;
     private LinearLayout searchRow, settingsPanel;
     private View navSpacer, settingsSpacer;
     private boolean settingsOpen, simMode, wasNav;
@@ -192,6 +195,85 @@ public class MainActivity extends Activity {
         return c;
     }
 
+    /** A status tile: coloured dot and small label on top, the value below. */
+    private LinearLayout tile(String label, GradientDrawable dot, TextView value) {
+        LinearLayout t = new LinearLayout(this);
+        t.setOrientation(LinearLayout.VERTICAL);
+        t.setBackground(shape(SURFACE, 16));
+        t.setPadding(dp(14), dp(12), dp(12), dp(12));
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        dot.setShape(GradientDrawable.OVAL);
+        dot.setColor(GREY);
+        View d = new View(this);
+        d.setBackground(dot);
+        LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(dp(8), dp(8));
+        dl.rightMargin = dp(8);
+        head.addView(d, dl);
+        TextView lab = text(12, TEXT2, false);
+        lab.setText(label);
+        head.addView(lab);
+        t.addView(head);
+        value.setMaxLines(3);
+        t.addView(value, lp(-1, -2, 0, 6));
+        return t;
+    }
+
+    /** First-run screen: a preview of the glasses display and the three steps to start. */
+    private View emptyState() {
+        LinearLayout c = card(SURFACE);
+        c.setPadding(dp(16), dp(16), dp(16), dp(16));
+        // A miniature of the HUD: black, green, the same arrow.
+        LinearLayout hud = new LinearLayout(this);
+        hud.setGravity(Gravity.CENTER_VERTICAL);
+        GradientDrawable hg = shape(Color.BLACK, 14);
+        hg.setStroke(dp(1), 0xFF1E3A2A);
+        hud.setBackground(hg);
+        hud.setPadding(dp(14), dp(12), dp(14), dp(12));
+        TurnArrow a = new TurnArrow(this, GREEN);
+        a.set("right", 0);
+        LinearLayout.LayoutParams al = new LinearLayout.LayoutParams(dp(60), dp(60));
+        al.rightMargin = dp(14);
+        hud.addView(a, al);
+        LinearLayout ht = new LinearLayout(this);
+        ht.setOrientation(LinearLayout.VERTICAL);
+        TextView d = text(28, GREEN, true);
+        d.setText(L.t("200 米", "200 m"));
+        ht.addView(d);
+        TextView act = text(14, 0xFF7FD9A3, false);
+        act.setText(L.t("右转 · 进入 Main St", "Turn right onto Main St"));
+        ht.addView(act);
+        hud.addView(ht, new LinearLayout.LayoutParams(0, -2, 1));
+        c.addView(hud);
+        TextView cap = text(12, TEXT2, false);
+        cap.setText(L.t("骑行时，眼镜上会这样显示下一个路口", "While riding, your glasses show the next turn like this"));
+        cap.setGravity(Gravity.CENTER);
+        c.addView(cap, lp(-1, -2, 0, 8));
+        String[] steps = {
+                L.t("在上面输入目的地，点“搜索”", "Type a destination above and tap Search"),
+                L.t("点一个地点，马上出发", "Tap a place to start right away"),
+                L.t("看眼镜上的箭头骑，路口前会语音提醒", "Follow the arrow; a voice tells you before each turn")};
+        for (int i = 0; i < steps.length; i++) {
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            TextView n = text(13, ON_GREEN, true);
+            n.setText(String.valueOf(i + 1));
+            n.setGravity(Gravity.CENTER);
+            GradientDrawable ng = new GradientDrawable();
+            ng.setShape(GradientDrawable.OVAL);
+            ng.setColor(GREEN);
+            n.setBackground(ng);
+            LinearLayout.LayoutParams nl = new LinearLayout.LayoutParams(dp(24), dp(24));
+            nl.rightMargin = dp(12);
+            row.addView(n, nl);
+            TextView s = text(15, TEXT, false);
+            s.setText(steps[i]);
+            row.addView(s, new LinearLayout.LayoutParams(0, -2, 1));
+            c.addView(row, lp(-1, -2, 0, i == 0 ? 16 : 12));
+        }
+        return c;
+    }
+
     private void buildUi() {
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
@@ -209,9 +291,15 @@ public class MainActivity extends Activity {
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = text(26, TEXT, true);
+        LinearLayout titles = new LinearLayout(this);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        TextView title = text(28, TEXT, true);
         title.setText(L.t("骑行导航", "Bike Nav HUD"));
-        top.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        titles.addView(title);
+        TextView subtitle = text(13, TEXT2, false);
+        subtitle.setText(L.t("戴上眼镜，跟着箭头骑", "Glasses on, follow the arrow"));
+        titles.addView(subtitle, lp(-2, -2, 0, 2));
+        top.addView(titles, new LinearLayout.LayoutParams(0, -2, 1));
         settingsBtn = button(settingsOpen ? L.t("完成", "Done") : L.t("设置", "Settings"), 0, GREEN, LINE, 48, v -> {
             settingsOpen = !settingsOpen;
             settingsBtn.setText(settingsOpen ? L.t("完成", "Done") : L.t("设置", "Settings"));
@@ -220,23 +308,18 @@ public class MainActivity extends Activity {
         top.addView(settingsBtn);
         root.addView(top, new LinearLayout.LayoutParams(-1, -2));
 
-        // ---- one status line: glasses and GPS
+        // ---- two status tiles: the glasses link and the location fix
         LinearLayout st = new LinearLayout(this);
         st.setOrientation(LinearLayout.HORIZONTAL);
-        st.setGravity(Gravity.CENTER_VERTICAL);
-        st.setBackground(shape(SURFACE, 14));
-        st.setPadding(dp(14), dp(10), dp(14), dp(10));
-        statusDot = new GradientDrawable();
-        statusDot.setShape(GradientDrawable.OVAL);
-        statusDot.setColor(GREY);
-        View dot = new View(this);
-        dot.setBackground(statusDot);
-        LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(dp(10), dp(10));
-        dl.rightMargin = dp(10);
-        st.addView(dot, dl);
-        statusText = text(14, TEXT, false);
-        st.addView(statusText, new LinearLayout.LayoutParams(0, -2, 1));
-        root.addView(st, lp(-1, -2, 0, 12));
+        glassesDot = new GradientDrawable();
+        glassesVal = text(16, TEXT, true);
+        st.addView(tile(L.t("眼镜", "Glasses"), glassesDot, glassesVal), new LinearLayout.LayoutParams(0, -1, 1));
+        gpsDot = new GradientDrawable();
+        gpsVal = text(16, TEXT, true);
+        LinearLayout.LayoutParams gl = new LinearLayout.LayoutParams(0, -1, 1);
+        gl.leftMargin = dp(10);
+        st.addView(tile(L.t("定位", "Location"), gpsDot, gpsVal), gl);
+        root.addView(st, lp(-1, -2, 0, 16));
 
         // ---- while riding: the next turn and one big Stop button
         navPanel = new LinearLayout(this);
@@ -251,7 +334,15 @@ public class MainActivity extends Activity {
         navBig.setMaxLines(3); // Keep long street or roundabout instructions visible on narrow phones.
         navSmall = text(16, 0xFFD8F5E3, false);
         navSmall.setLineSpacing(dp(3), 1f);
-        navPanel.addView(navBig, lp(-1, -2, 0, 6));
+        LinearLayout turnRow = new LinearLayout(this);
+        turnRow.setOrientation(LinearLayout.HORIZONTAL);
+        turnRow.setGravity(Gravity.CENTER_VERTICAL);
+        navArrow = new TurnArrow(this, Color.WHITE);
+        LinearLayout.LayoutParams al = new LinearLayout.LayoutParams(dp(84), dp(84));
+        al.rightMargin = dp(14);
+        turnRow.addView(navArrow, al);
+        turnRow.addView(navBig, new LinearLayout.LayoutParams(0, -2, 1));
+        navPanel.addView(turnRow, lp(-1, -2, 0, 8));
         navPanel.addView(navSmall, lp(-1, -2, 0, 6));
         navProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         navProgress.setMax(1000);
@@ -327,6 +418,9 @@ public class MainActivity extends Activity {
         info.setLineSpacing(dp(2), 1f);
         info.setPadding(dp(4), 0, dp(4), 0);
         root.addView(info, lp(-1, -2, 0, 10));
+
+        emptyCard = emptyState();
+        root.addView(emptyCard, lp(-1, -2, 0, 12));
 
         list = new ListView(this);
         list.setDivider(null);
@@ -425,6 +519,9 @@ public class MainActivity extends Activity {
         root.addView(osm, lp(-1, -2, 0, 4));
 
         setContentView(root);
+        adapter.registerDataSetObserver(new DataSetObserver() {
+            @Override public void onChanged() { setButtons(); }
+        });
         showRecents();
         setButtons();
         refreshStatus();
@@ -495,14 +592,17 @@ public class MainActivity extends Activity {
         searchRow.setVisibility(find ? View.VISIBLE : View.GONE);
         info.setVisibility(find ? View.VISIBLE : View.GONE);
         list.setVisibility(find ? View.VISIBLE : View.GONE);
+        // Nothing saved or found yet: show what the glasses will look like and how to start.
+        emptyCard.setVisibility(find && places.isEmpty() ? View.VISIBLE : View.GONE);
     }
 
     private void refreshStatus() {
         NavService s = NavService.I;
         if (s == null) {
-            statusDot.setColor(GREY);
-            statusText.setText(serviceStarted ? L.t("正在启动…", "Starting…")
-                    : L.t("需要定位权限才能导航，请在弹窗中允许", "Location permission is needed. Please allow it in the prompt."));
+            glassesDot.setColor(GREY);
+            glassesVal.setText("—");
+            gpsDot.setColor(serviceStarted ? GREY : AMBER);
+            gpsVal.setText(serviceStarted ? L.t("正在启动…", "Starting…") : L.t("请允许定位权限", "Allow location access"));
             return;
         }
         int w = s.link.count("wifi"), bt = s.link.count("bt");
@@ -510,14 +610,19 @@ public class MainActivity extends Activity {
         Location l = s.last;
         boolean located = s.hasFreshFix();
         boolean gps = located && s.gpsGood();
-        String g = glasses ? L.t("眼镜已连接", "Glasses connected")
-                : L.t("眼镜未连接 · 打开手机蓝牙即可", "Glasses not connected · turn on Bluetooth");
-        if (!glasses && !s.link.btError.isEmpty()) g += L.t("（蓝牙：", " (Bluetooth: ") + s.link.btError + L.t("）", ")");
-        String p = located ? (gps ? "GPS " : L.t("当前位置 ", "Location "))
-                + Math.round(l.hasAccuracy() ? l.getAccuracy() : 0) + L.t(" 米", " m")
-                : L.t("正在定位…", "Locating…");
-        statusText.setText(g + "  ·  " + p + (simMode ? L.t("  ·  模拟模式", "  ·  simulation") : ""));
-        statusDot.setColor(glasses && located ? GREEN : glasses || located ? AMBER : GREY);
+        String g = glasses ? (bt > 0 ? L.t("已连接 · 蓝牙", "Connected · BT") : L.t("已连接 · 热点", "Connected · Wi-Fi"))
+                : L.t("未连接", "Not connected");
+        if (!glasses) g += s.link.btError.isEmpty() ? L.t("\n打开手机蓝牙即可", "\nTurn on Bluetooth")
+                : L.t("\n蓝牙：", "\nBluetooth: ") + s.link.btError;
+        glassesVal.setText(g);
+        glassesDot.setColor(glasses ? GREEN : AMBER);
+        long accM = located && l.hasAccuracy() ? Math.round(l.getAccuracy()) : -1;
+        String p = !located ? L.t("正在定位…", "Locating…")
+                : (gps ? "GPS " : "") + (accM >= 0 ? L.t("±" + accM + " 米", "±" + accM + " m") : "");
+        if (located && accM >= 0) p += accM <= 10 ? L.t(" · 很准", " · good") : accM <= 30 ? L.t(" · 一般", " · fair") : L.t(" · 较弱", " · weak");
+        if (simMode) p += L.t("\n模拟模式", "\nSimulation");
+        gpsVal.setText(p);
+        gpsDot.setColor(!located ? GREY : accM >= 0 && accM <= 10 ? GREEN : AMBER);
         if (s.navigating && s.route != null) {
             navMode.setText(Router.profileName(s.route.profile) + L.t("路线", " route"));
             navMode.setTextColor("bike".equals(s.route.profile) ? GREEN : AMBER);
@@ -527,7 +632,9 @@ public class MainActivity extends Activity {
                     : s.uiAction.isEmpty() ? L.t("正在等待定位…", "Waiting for location…")
                     : Geo.fmtDist(s.uiMdist) + "  " + s.uiAction;
             navBig.setText(nextTurn);
-            navBig.setTextSize(nextTurn.length() > 18 ? 26 : nextTurn.length() > 13 ? 30 : 34);
+            navArrow.set(s.arrived ? "arrive" : s.uiMan, s.uiExit);
+            navArrow.setVisibility(s.uiAction.isEmpty() && !s.arrived ? View.GONE : View.VISIBLE);
+            navBig.setTextSize(nextTurn.length() > 18 ? 22 : nextTurn.length() > 13 ? 25 : 28);
             String road = s.uiRoad;
             String msg = s.uiMsg;
             navWarning.setVisibility("car".equals(s.route.profile) ? View.VISIBLE : View.GONE);
@@ -714,7 +821,7 @@ public class MainActivity extends Activity {
         showPlaces(r, s == null ? null : s.last);
         if (info == null) return;
         if (resume != null) info.setText(L.t("上次导航没有结束。点第一行“继续上次导航”可以接着骑", "The last ride did not finish. Tap the first row to continue it."));
-        else if (r.isEmpty()) info.setText(L.t("输入要去的地方，点“搜索”", "Type where you want to go and tap Search"));
+        else if (r.isEmpty()) info.setText(""); // the empty-state card explains how to start
         else if (favs.isEmpty()) info.setText(L.t("点一个地点就出发 · 点 ☆ 收藏为常去地点", "Tap a place to go · tap ☆ to save it"));
         else info.setText(L.t("点一个地点就出发 · 点 ★ 删除常去地点", "Tap a place to go · tap ★ to remove a saved place"));
     }

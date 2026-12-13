@@ -122,12 +122,58 @@ final class Router {
                     s.along = m.along;
                 }
                 acc += st.optDouble("distance", 0);
+                addSideRoads(route, st.optJSONArray("intersections"));
                 s.code = Instr.code(s.type, s.modifier);
                 s.silent = Instr.silent(s);
                 route.steps.add(s);
             }
         }
         return route;
+    }
+
+    /**
+     * OSRM lists every junction the route passes with the bearings of all roads there; "in" is the
+     * road we arrive on and "out" the one we leave on. The others are the side roads the glasses
+     * draw as short stubs, so a crossroads ahead looks like a crossroads.
+     */
+    static void addSideRoads(Route route, JSONArray xs) {
+        if (xs == null) return;
+        for (int k = 0; k < xs.length() && route.sideRoads.size() < Route.MAX_SIDE_ROADS; k++) {
+            JSONObject x = xs.optJSONObject(k);
+            if (x == null) continue;
+            JSONArray loc = x.optJSONArray("location"), br = x.optJSONArray("bearings");
+            if (loc == null || br == null || loc.length() < 2) continue;
+            double[] b = new double[br.length()];
+            for (int j = 0; j < b.length; j++) b[j] = br.optDouble(j, Double.NaN);
+            addJunction(route, loc.optDouble(1, Double.NaN), loc.optDouble(0, Double.NaN), b,
+                    x.optInt("in", -1), x.optInt("out", -1));
+        }
+    }
+
+    /** One junction: every road except the one we arrive on (in) and the one we take (out). */
+    static void addJunction(Route route, double la, double lo, double[] bearings, int in, int out) {
+        if (!Coordinates.valid(la, lo)) return;
+        for (int j = 0; j < bearings.length && route.sideRoads.size() < Route.MAX_SIDE_ROADS; j++) {
+            if (j == in || j == out) continue;
+            double b = bearings[j];
+            if (Double.isNaN(b) || b < 0 || b > 360) continue;
+            if (!nearDuplicate(route.sideRoads, la, lo, b)) route.sideRoads.add(new double[]{la, lo, b});
+        }
+    }
+
+    /**
+     * A divided road is two carriageways, so crossing it gives two junctions a few metres apart
+     * with the same side roads. Drawn as they are, one cross street turns into parallel lines.
+     */
+    static boolean nearDuplicate(List<double[]> roads, double la, double lo, double b) {
+        double kx = 111320 * Math.cos(Math.toRadians(la));
+        for (double[] r : roads) {
+            double dy = (r[0] - la) * 111320, dx = (r[1] - lo) * kx;
+            if (dx * dx + dy * dy > 30 * 30) continue;
+            double d = Math.abs(r[2] - b) % 360;
+            if (Math.min(d, 360 - d) < 30) return true;
+        }
+        return false;
     }
 
     static List<double[]> decode(String enc) {
