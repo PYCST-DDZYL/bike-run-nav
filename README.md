@@ -43,6 +43,8 @@
 ## 硬件 / 系统
 
 - 手机：Android 9+，需要 GPS。在三星 Galaxy S24+（Android 17）上实测。
+  - 不需要谷歌服务（定位直接用手机自带 GPS），没有谷歌服务的手机也能用。
+  - 不支持 iPhone：手机端只有安卓版。
 - 眼镜：Rokid 眼镜（Android 12，480×640 单色绿屏），实测机型为 RV101。其他能装 APK 的安卓眼镜理论上也能用。
 
 ## 目录
@@ -73,6 +75,8 @@ build.ps1 不依赖 Gradle 的构建脚本（aapt2 + javac + d8 + apksigner）
 
 ## 安装
 
+准备：一台电脑，装好 [Android platform-tools](https://developer.android.com/tools/releases/platform-tools)（里面有 `adb`）；眼镜打开 USB 调试，用数据线连到电脑，`adb devices` 能看到眼镜。电脑只在第一次给眼镜装软件时需要，以后骑行不用电脑。
+
 两个安装包都在 [最新版本（Releases）](https://github.com/PYCST-DDZYL/qixing-hud/releases/latest) 里下载。
 
 1. 用 adb 把 `qixing-glasses.apk` 装到眼镜上，然后执行一次下面的命令（允许弹出画面、不被省电停掉、可以连蓝牙）：
@@ -85,6 +89,7 @@ build.ps1 不依赖 Gradle 的构建脚本（aapt2 + javac + d8 + apksigner）
    ```
 2. 把 `qixing-phone.apk` 装到手机上。可以直接装，也可以用手机浏览器打开眼镜上显示的地址下载。
 3. 手机打开「骑行导航」，权限全部允许，并允许"忽略电池优化"。
+   小米、华为、荣耀、OPPO、vivo 等手机省电管得严，骑行中可能把后台导航关掉：还要在手机设置里把「骑行导航」设成"允许后台运行"/"电池不限制"，必要时在最近任务里把它锁定。
 4. 让眼镜连上手机：
    - 手机开热点，眼镜连上这个热点；或者
    - 打开手机蓝牙（不需要配对，两边的软件开着就会自己连上）。

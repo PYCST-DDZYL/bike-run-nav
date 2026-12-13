@@ -38,9 +38,13 @@ English voice uses the phone's own text-to-speech engine. If no English voice is
 ## Requirements
 
 - Phone: Android 9 or later, with GPS. Tested on a Samsung Galaxy S24+ (Android 17).
+  - No Google services needed (location comes straight from the phone's GPS).
+  - No iPhone version: the phone app is Android only.
 - Glasses: Rokid glasses running Android 12 (developed on the RV101, 480×640 monochrome green). Other Android-based glasses that can install APKs may work but are untested.
 
 ## Install
+
+You need a computer with [Android platform-tools](https://developer.android.com/tools/releases/platform-tools) (for `adb`), and the glasses with USB debugging on, plugged in so that `adb devices` lists them. The computer is only needed for this first install, not for riding.
 
 Download both APKs from the [latest release](https://github.com/PYCST-DDZYL/qixing-hud/releases/latest).
 
@@ -54,6 +58,7 @@ Download both APKs from the [latest release](https://github.com/PYCST-DDZYL/qixi
    ```
 2. Install `qixing-phone.apk` on the phone. You can also open the address shown on the glasses in the phone's browser and download it from there.
 3. Open the phone app, allow every permission it asks for, and allow "ignore battery optimization".
+   Xiaomi, Huawei, Honor, OPPO and vivo phones close background apps aggressively: also set the app to "allow background activity" / "unrestricted battery" in the phone settings, and lock it in the recent-apps list if the phone offers that.
 4. Connect the glasses:
    - turn on the phone's hotspot and join it from the glasses; or
    - turn on Bluetooth on the phone (no pairing needed; the two apps find each other).
