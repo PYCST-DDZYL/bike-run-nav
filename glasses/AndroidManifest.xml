@@ -17,7 +17,7 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <application
-        android:label="骑行导航HUD"
+        android:label="骑行/跑步 HUD"
         android:icon="@android:drawable/ic_menu_compass"
         android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen"
         android:usesCleartextTraffic="true"

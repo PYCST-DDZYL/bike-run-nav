@@ -32,15 +32,33 @@ if (-not (Test-Path $ks)) {
 
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 
-function Build-App($name, $targetSdk, $assetsDir) {
+# Two install packages: Chinese and English. Same app (same package, same signature); each starts
+# in its own language whatever the phone's language is, and has its name in that language.
+$Labels = @{
+    "zh" = @{ "phone" = "骑行/跑步"; "glasses" = "骑行/跑步 HUD" }
+    "en" = @{ "phone" = "Bike/Run";  "glasses" = "Bike/Run HUD" }
+}
+
+# The manifest with this edition's app name and language.
+function Edition-Manifest($name, $lang) {
+    $m = [System.IO.File]::ReadAllText("$root\$name\AndroidManifest.xml", [System.Text.Encoding]::UTF8)
+    $m = [regex]::Replace($m, '(<application[^>]*?android:label=")[^"]*(")', "`${1}$($Labels[$lang][$name])`${2}")
+    $m = ([regex]'(<application[^>]*>)').Replace($m, "`$1`n        <meta-data android:name=`"qixing.lang`" android:value=`"$lang`" />", 1)
+    $path = "$ascii\$lang-$name-AndroidManifest.xml"
+    [System.IO.File]::WriteAllText($path, $m, (New-Object System.Text.UTF8Encoding $false))
+    return $path
+}
+
+function Build-App($name, $targetSdk, $assetsDir, $lang) {
     $src  = "$root\$name"
-    $work = "$out\$name-build"
+    $work = "$out\$lang-$name-build"
     if (Test-Path $work) { Remove-Item -Recurse -Force $work }
     New-Item -ItemType Directory -Force "$work\classes", "$work\dex" | Out-Null
 
-    $linkArgs = @("link", "-o", "$work\base.apk", "-I", $jar, "--manifest", "$src\AndroidManifest.xml",
+    $manifest = Edition-Manifest $name $lang
+    $linkArgs = @("link", "-o", "$work\base.apk", "-I", $jar, "--manifest", $manifest,
         "--min-sdk-version", "28", "--target-sdk-version", "$targetSdk",
-        "--version-code", "17", "--version-name", "1.9.7")
+        "--version-code", "18", "--version-name", "1.9.8")
     if ($assetsDir) { $linkArgs += @("-A", $assetsDir) }
     & "$bt\aapt2.exe" @linkArgs
     if ($LASTEXITCODE -ne 0) { throw "aapt2 failed for $name" }
@@ -61,7 +79,8 @@ function Build-App($name, $targetSdk, $assetsDir) {
 
     & "$bt\zipalign.exe" -f -p 4 "$work\base.apk" "$work\aligned.apk"
     if ($LASTEXITCODE -ne 0) { throw "zipalign failed for $name" }
-    $final = "$out\qixing-$name.apk"
+    New-Item -ItemType Directory -Force "$out\$lang" | Out-Null
+    $final = "$out\$lang\qixing-$name.apk"
     & "$bt\apksigner.bat" sign --ks $ks --ks-pass "pass:$ksPass" --key-pass "pass:$ksPass" `
         --out $final "$work\aligned.apk"
     if ($LASTEXITCODE -ne 0) { throw "apksigner failed for $name" }
@@ -70,11 +89,16 @@ function Build-App($name, $targetSdk, $assetsDir) {
     Write-Host "built $final ($((Get-Item $final).Length) bytes)"
 }
 
-Build-App "phone" 33 $null
+foreach ($lang in @("zh", "en")) {
+    Build-App "phone" 33 $null $lang
 
-# The glasses serve the phone APK over HTTP, so bundle it as an asset.
-$assets = "$ascii\glasses-assets"
-New-Item -ItemType Directory -Force $assets | Out-Null
-Copy-Item "$out\qixing-phone.apk" "$assets\phone.apk" -Force
-# targetSdk 28 on the glasses so the app may switch Wi-Fi back on (WifiManager.setWifiEnabled).
-Build-App "glasses" 28 $assets
+    # The glasses serve the phone APK over HTTP, so bundle it (the same edition) as an asset.
+    $assets = "$ascii\glasses-assets-$lang"
+    New-Item -ItemType Directory -Force $assets | Out-Null
+    Copy-Item "$out\$lang\qixing-phone.apk" "$assets\phone.apk" -Force
+    # targetSdk 28 on the glasses so the app may switch Wi-Fi back on (WifiManager.setWifiEnabled).
+    Build-App "glasses" 28 $assets $lang
+}
+# The Chinese edition also at the old place, for scripts that expect it there.
+Copy-Item "$out\zh\qixing-phone.apk" "$out\qixing-phone.apk" -Force
+Copy-Item "$out\zh\qixing-glasses.apk" "$out\qixing-glasses.apk" -Force

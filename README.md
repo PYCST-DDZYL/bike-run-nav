@@ -1,19 +1,36 @@
-# 骑行导航 HUD（Qixing HUD）
+# 骑行/跑步（Bike/Run）
 
-给 **Rokid（乐奇）AR 眼镜** 用的免费骑行导航，主要面向海外用户。手机负责定位、搜索和算路，眼镜上显示类似国内乐奇导航的 HUD 画面：转向箭头、离路口的距离、要进入的道路、车头朝上的小地图、车速、剩余距离和预计到达时间。
+**中文** · [English](docs/README_EN.md)
+
+给 **Rokid（乐奇）AR 眼镜** 用的免费骑行和跑步导航，主要面向海外用户。手机负责定位、搜索和算路，眼镜上显示类似国内乐奇导航的 HUD 画面：转向箭头、离路口的距离、要进入的道路、车头朝上的小地图、车速、剩余距离和预计到达时间。
 
 **完全免费**：不需要 Google Maps API Key，也不需要注册任何账号。地图数据来自 OpenStreetMap，路线由 OSRM 计算，地点搜索用 Photon / Nominatim。
 
-> Free cycling navigation for Rokid AR glasses. The Android phone does GPS, search and bike routing (OpenStreetMap / OSRM / Photon, no API key) and streams turn-by-turn data to a monochrome HUD app on the glasses over Wi-Fi/hotspot or Bluetooth. The apps speak Chinese and English: they follow the phone's language, and a button in the phone app switches at any time.
+> Free cycling and running navigation for Rokid AR glasses. English guide: [docs/README_EN.md](docs/README_EN.md).
 
 | 转弯前 | 环岛 | 偏离路线 |
 |:---:|:---:|:---:|
 | ![转弯](docs/images/hud-turn.png) | ![环岛](docs/images/hud-roundabout.png) | ![重新规划](docs/images/hud-reroute.png) |
 
-**完整的功能介绍和截图见 [docs/功能介绍.md](docs/功能介绍.md)。** · **[English guide](docs/README_EN.md)**
+**完整的功能介绍和截图见 [docs/功能介绍.md](docs/功能介绍.md)。**
+
+## 两个安装包：中文版和英文版
+
+每次发布都有两套安装包，功能完全一样，只是打开时的语言不同：
+
+- **中文版**：软件名"骑行/跑步"，打开就是中文界面和中文语音，不管手机系统是什么语言。
+- **英文版**：软件名"Bike/Run"，打开就是英文。
+
+两个版本都可以在设置里随时切换语言；装了一个再装另一个会直接覆盖，收藏和设置保留。
 
 ## 功能
 
+- **骑行 / 跑步两种模式**：手机首页一键切换，也可以在眼镜上切换（没在导航时，镜框左右滑一下，再点一下确认）。
+  - 跑步优先走人行道、步道和公园小路；转弯提示按跑步速度提前（约 150 米和 40 米）。
+  - **过马路提醒**：用 OpenStreetMap 道路数据找出路线经过的每一处车行道，约 40 米前语音提醒（红绿灯路口、主干道、小路分开说），眼镜上亮起横条并画出斑马线。
+  - 跑步时用手机计步稳住位置：GPS 漂移或断几秒时位置不乱跳、不停住。
+- **定位**：同时用手机的融合定位（安卓 12+，高精度）和 GPS，每秒挑更准的那个；定位变差时语音提醒一次。
+- **眼镜断开有提醒**：导航中眼镜和手机断开，眼镜响提示音并保留最后的转弯，语音改由手机播报；重新连上后再提示一次。
 - 骑行路线规划（OSRM 自行车路线）。骑错路约 5 秒就会发现并自动重新规划。
 - 眼镜上的位置贴着路线显示，箭头跟着道路方向，到路口的距离平滑倒数，等红灯时不乱跳。
 - 语音提示按"听到时"的位置计算（扣掉定位和播放延迟），说"前方 50 米"就是真的 50 米。
@@ -42,8 +59,8 @@
 
 ## 硬件 / 系统
 
-- 手机：Android 9+，需要 GPS。在三星 Galaxy S24+（Android 17）上实测。
-  - 不需要谷歌服务（定位直接用手机自带 GPS），没有谷歌服务的手机也能用。
+- 手机：Android 9+，需要 GPS。在三星 Galaxy S24+ 和 A55 上实测。
+  - 不需要谷歌服务：有融合定位就一起用，没有就只用手机自带 GPS。
   - 不支持 iPhone：手机端只有安卓版。
 - 眼镜：Rokid 眼镜（Android 12，480×640 单色绿屏），实测机型为 RV101。其他能装 APK 的安卓眼镜理论上也能用。
 
@@ -54,7 +71,7 @@ common/   两端共用：协议常量、地理计算
 phone/    手机端：定位、搜索、算路、语音、向眼镜推送
 glasses/  眼镜端：连接手机、HUD 绘制、自动唤醒
 build.ps1 不依赖 Gradle 的构建脚本（aapt2 + javac + d8 + apksigner）
-安装包/   使用说明
+安装包/   中文版/使用说明.txt、English/README.txt（APK 构建后放进去，不提交）
 ```
 
 ## 构建
@@ -68,7 +85,7 @@ build.ps1 不依赖 Gradle 的构建脚本（aapt2 + javac + d8 + apksigner）
 # 设置 ANDROID_HOME 和 JAVA_HOME，或者新建 build.local.ps1：
 #   $AndroidSdk = "C:\path\to\android-sdk"; $Jdk = "C:\path\to\jdk-17"; $KsPass = "your-password"
 .\build.ps1
-# 输出：out\qixing-phone.apk、out\qixing-glasses.apk
+# 输出：out\zh\（中文版）和 out\en\（英文版），各有 qixing-phone.apk、qixing-glasses.apk
 ```
 
 第一次构建会在 `signing/` 下生成本地签名密钥。这个密钥不要提交到仓库。
@@ -77,7 +94,7 @@ build.ps1 不依赖 Gradle 的构建脚本（aapt2 + javac + d8 + apksigner）
 
 准备：一台电脑，装好 [Android platform-tools](https://developer.android.com/tools/releases/platform-tools)（里面有 `adb`）；眼镜打开 USB 调试，用数据线连到电脑，`adb devices` 能看到眼镜。电脑只在第一次给眼镜装软件时需要，以后骑行不用电脑。
 
-两个安装包都在 [最新版本（Releases）](https://github.com/PYCST-DDZYL/qixing-hud/releases/latest) 里下载。
+安装包在 [最新版本（Releases）](https://github.com/PYCST-DDZYL/bike-run-nav/releases/latest) 里下载，中文版和英文版任选一套（手机端和眼镜端选同一种语言）。
 
 1. 用 adb 把 `qixing-glasses.apk` 装到眼镜上，然后执行一次下面的命令（允许弹出画面、不被省电停掉、可以连蓝牙）：
    ```
@@ -88,8 +105,8 @@ build.ps1 不依赖 Gradle 的构建脚本（aapt2 + javac + d8 + apksigner）
    adb shell pm grant com.qixing.hud.glasses android.permission.BLUETOOTH_ADVERTISE
    ```
 2. 把 `qixing-phone.apk` 装到手机上。可以直接装，也可以用手机浏览器打开眼镜上显示的地址下载。
-3. 手机打开「骑行导航」，权限全部允许，并允许"忽略电池优化"。
-   小米、华为、荣耀、OPPO、vivo 等手机省电管得严，骑行中可能把后台导航关掉：还要在手机设置里把「骑行导航」设成"允许后台运行"/"电池不限制"，必要时在最近任务里把它锁定。
+3. 手机打开「骑行/跑步」，权限全部允许（包括"身体活动"，跑步计步用），并允许"忽略电池优化"。
+   小米、华为、荣耀、OPPO、vivo 等手机省电管得严，骑行中可能把后台导航关掉：还要在手机设置里把「骑行/跑步」设成"允许后台运行"/"电池不限制"，必要时在最近任务里把它锁定。
 4. 让眼镜连上手机：
    - 手机开热点，眼镜连上这个热点；或者
    - 打开手机蓝牙（不需要配对，两边的软件开着就会自己连上）。
@@ -115,6 +132,8 @@ build.ps1 不依赖 Gradle 的构建脚本（aapt2 + javac + d8 + apksigner）
 - `state`：大约每秒一条，包含位置、车速、下一个动作、距离、剩余里程、预计到达时间、省电开关 `eco`、语言 `lang`（`zh` / `en`）等。
 - `say`：语音片段，16 位单声道 PCM，Base64 编码，`rate` 是采样率。
 - `ping`：保活。
+- 眼镜发给手机：`{"type":"sport","v":"run"}`（在眼镜上选了骑行/跑步）。
+- `state` 里跑步时还有 `sport`、到下一处过马路的距离 `xd` 和类型 `xk`（1 主干道，2 红绿灯）。
 
 ## 安全提示
 
@@ -128,11 +147,12 @@ build.ps1 不依赖 Gradle 的构建脚本（aapt2 + javac + d8 + apksigner）
 
 - 路线：[routing.openstreetmap.de](https://routing.openstreetmap.de/)（FOSSGIS OSRM），备用 router.project-osrm.org
 - 搜索：[Photon](https://photon.komoot.io/)（komoot），备用 [Nominatim](https://nominatim.org/)
+- 过马路数据：[Overpass API](https://overpass-api.de/)（OpenStreetMap 道路数据），备用 overpass.private.coffee、overpass.kumi.systems
 - 地图数据 © [OpenStreetMap](https://www.openstreetmap.org/copyright) 贡献者，ODbL 许可
 
 ## 免责声明
 
-- 骑车时请以看路为主，眼镜画面和语音提示只是辅助。
+- 骑车和跑步时请以看路为主，眼镜画面和语音提示只是辅助。过马路一定要自己看灯、看车。
 - 本项目和 Rokid / 乐奇官方无关。Rokid 是其各自所有者的商标。
 
 ## 许可

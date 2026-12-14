@@ -40,6 +40,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.qixing.hud.common.Geo;
+import com.qixing.hud.common.Edition;
 import com.qixing.hud.common.L;
 
 import org.json.JSONArray;
@@ -89,7 +90,7 @@ public class MainActivity extends Activity {
         String testLang = getIntent().getStringExtra("lang");
         if (testLang != null) getSharedPreferences("p", MODE_PRIVATE).edit().putString("lang", testLang).commit();
         Http.offline = getIntent().getBooleanExtra("offline", false);
-        L.apply(getSharedPreferences("p", MODE_PRIVATE).getString("lang", "auto"));
+        L.apply(getSharedPreferences("p", MODE_PRIVATE).getString("lang", Edition.lang(this)));
         buildUi();
         requestPerms();
         ui.post(refresh);
@@ -507,7 +508,7 @@ public class MainActivity extends Activity {
             setButtons();
         }));
         TextView quit = text(15, RED, false);
-        quit.setText(L.t("退出骑行导航", "Quit"));
+        quit.setText(L.t("退出骑行/跑步", "Quit"));
         quit.setPadding(0, dp(14), 0, dp(10));
         quit.setMinHeight(dp(48));
         quit.setGravity(Gravity.CENTER_VERTICAL);
@@ -607,7 +608,7 @@ public class MainActivity extends Activity {
     /** Title and the two mode buttons for the current mode. */
     private void applySport() {
         boolean run = Router.RUN.equals(sport);
-        titleView.setText(run ? L.t("跑步导航", "Run Nav HUD") : L.t("骑行导航", "Bike Nav HUD"));
+        titleView.setText(run ? L.t("跑步导航", "Run navigation") : L.t("骑行导航", "Bike navigation"));
         subtitleView.setText(run ? L.t("戴上眼镜，跟着箭头跑", "Glasses on, follow the arrow")
                 : L.t("戴上眼镜，跟着箭头骑", "Glasses on, follow the arrow"));
         styleMode(rideBtn, L.t("🚴 骑行", "🚴 Cycling"), !run);
@@ -746,7 +747,7 @@ public class MainActivity extends Activity {
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
             startSvc();
         } else {
-            info.setText(L.t("没有定位权限无法导航。请到 设置 → 应用 → 骑行导航 → 权限 里允许“位置信息”。",
+            info.setText(L.t("没有定位权限无法导航。请到 设置 → 应用 → 骑行/跑步 → 权限 里允许“位置信息”。",
                     "Navigation needs the location permission. Allow it in Settings → Apps → this app → Permissions."));
         }
     }

@@ -22,6 +22,7 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.Log;
 
+import com.qixing.hud.common.L;
 import com.qixing.hud.common.Proto;
 
 import java.io.BufferedReader;
@@ -107,11 +108,13 @@ public class HudService extends Service {
     public void onCreate() {
         super.onCreate();
         I = this;
+        // Until the phone says otherwise, the language of this install package.
+        L.apply(com.qixing.hud.common.Edition.lang(this));
         NotificationManager nm = getSystemService(NotificationManager.class);
-        nm.createNotificationChannel(new NotificationChannel("hud", "骑行导航HUD", NotificationManager.IMPORTANCE_LOW));
+        nm.createNotificationChannel(new NotificationChannel("hud", L.t("骑行/跑步 HUD", "Bike/Run HUD"), NotificationManager.IMPORTANCE_LOW));
         Notification n = new Notification.Builder(this, "hud")
                 .setSmallIcon(android.R.drawable.ic_menu_compass)
-                .setContentTitle("骑行导航HUD")
+                .setContentTitle(L.t("骑行/跑步 HUD", "Bike/Run HUD"))
                 .setContentText("等待手机")
                 .setOngoing(true)
                 .build();
@@ -574,9 +577,9 @@ public class HudService extends Service {
             } else {
                 String html = "<!doctype html><html><head><meta charset='utf-8'>"
                         + "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-                        + "<title>骑行导航 手机端 / Bike Nav HUD phone app</title></head>"
+                        + "<title>骑行/跑步 手机端 / Bike/Run phone app</title></head>"
                         + "<body style='font-family:sans-serif;background:#111;color:#eee;padding:24px'>"
-                        + "<h2 style='color:#5e7'>骑行导航 · 手机端<br>Bike Nav HUD · phone app</h2>"
+                        + "<h2 style='color:#5e7'>骑行/跑步 · 手机端<br>Bike/Run · phone app</h2>"
                         + "<p>完全免费，不需要账号或密钥。<br>Free. No account or API key.</p>"
                         + "<p><a style='display:inline-block;background:#2a6;color:#fff;padding:16px 24px;"
                         + "border-radius:10px;text-decoration:none;font-size:20px' href='/qixing-phone.apk'>下载安装手机端 / Download</a></p>"

@@ -133,11 +133,11 @@ final class HudView extends View {
     // ------------------------------------------------------------------ screens
 
     private void drawWaiting(Canvas c, String ip) {
-        drawCentered(c, L.t("骑行导航", "Bike Nav HUD"), 120, 50, G, true);
+        drawCentered(c, L.t("骑行/跑步", "Bike/Run"), 120, 50, G, true);
         drawCentered(c, L.t("等待连接手机", "Waiting for the phone"), 190, 34, G, false);
         float y = 270;
         String[] lines = {
-                L.t("1. 手机打开「骑行导航」", "1. Open Bike Nav on the phone"),
+                L.t("1. 手机打开「骑行/跑步」", "1. Open Bike/Run on the phone"),
                 L.t("2. 手机开热点，眼镜连上热点", "2. Join the phone's hotspot"),
                 L.t("   或手机打开蓝牙（已配对即可）", "   or turn on phone Bluetooth"),
         };

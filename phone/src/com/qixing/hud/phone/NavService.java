@@ -21,6 +21,7 @@ import android.speech.tts.TextToSpeech;
 import android.util.Log;
 
 import com.qixing.hud.common.Geo;
+import com.qixing.hud.common.Edition;
 import com.qixing.hud.common.L;
 
 import org.json.JSONArray;
@@ -144,7 +145,7 @@ public class NavService extends Service {
         super.onCreate();
         I = this;
         android.content.SharedPreferences prefs = getSharedPreferences("p", MODE_PRIVATE);
-        L.apply(prefs.getString("lang", "auto"));
+        L.apply(prefs.getString("lang", Edition.lang(this)));
         voiceOn = prefs.getBoolean("voice", true);
         voiceOnGlasses = prefs.getBoolean("voiceGlasses", true);
         ecoScreen = prefs.getBoolean("eco", false);
@@ -156,7 +157,7 @@ public class NavService extends Service {
                 .setAudioAttributes(navAttrs())
                 .build();
         NotificationManager nm = getSystemService(NotificationManager.class);
-        nm.createNotificationChannel(new NotificationChannel(CH, "骑行导航", NotificationManager.IMPORTANCE_LOW));
+        nm.createNotificationChannel(new NotificationChannel(CH, L.t("骑行/跑步", "Bike/Run"), NotificationManager.IMPORTANCE_LOW));
         Notification n = notif(idleTitle(), idleText());
         if (Build.VERSION.SDK_INT >= 29) {
             startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
@@ -1159,7 +1160,7 @@ public class NavService extends Service {
     }
 
     private static String idleTitle() {
-        return L.t("骑行导航运行中", "Bike Nav is running");
+        return L.t("骑行/跑步 运行中", "Bike/Run is running");
     }
 
     private static String idleText() {
