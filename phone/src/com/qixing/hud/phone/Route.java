@@ -32,7 +32,18 @@ final class Route {
     String destName = "";
     double destLat, destLon;
     String profile = ""; // "bike", "foot" or "car"
+    String sport = Router.RIDE; // what the user picked: Router.RIDE or Router.RUN
+    /**
+     * Road crossings on a running route, sorted along it: {along, kind, lat, lon}; kind has
+     * Crossings.MAJOR and/or Crossings.SIGNALS set (0: a minor road). Filled in after the route
+     * starts (it needs a second download); replaced, never modified.
+     */
+    volatile double[][] crossings = new double[0][];
     String raw = "";     // the routing server's response, kept so the ride can continue offline
+
+    boolean run() {
+        return Router.RUN.equals(sport);
+    }
 
     int size() {
         return lat.length;

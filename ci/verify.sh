@@ -22,7 +22,7 @@ trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/tests"
 mapfile -t sources < <(find "$root/common/src" "$root/phone/src" "$root/glasses/src" "$root/tests" -name '*.java')
 javac -encoding UTF-8 --release 8 -classpath "$jar" -d "$stage/tests" "${sources[@]}"
-for test in CoordinatesTest WavTest PolylineTest SearchBoundsTest RouteQualityTest SavedRouteStoreTest GeoDateLineTest FixTimingTest SideRoadsTest TurnChainTest; do
+for test in CoordinatesTest WavTest PolylineTest SearchBoundsTest RouteQualityTest SavedRouteStoreTest GeoDateLineTest FixTimingTest SideRoadsTest TurnChainTest RunModeTest; do
     java -cp "$stage/tests" "com.qixing.hud.phone.$test"
 done
 
@@ -35,7 +35,7 @@ build_app() {
     local dir="$stage/$app"
     mkdir -p "$dir/classes" "$dir/dex"
     local args=(link -o "$dir/base.apk" -I "$jar" --manifest "$root/$app/AndroidManifest.xml" \
-        --min-sdk-version 28 --target-sdk-version "$target" --version-code 15 --version-name 1.9.5)
+        --min-sdk-version 28 --target-sdk-version "$target" --version-code 16 --version-name 1.9.6)
     if [[ -n "$assets" ]]; then args+=(-A "$assets"); fi
     "$bt/aapt2" "${args[@]}"
     mapfile -t app_sources < <(find "$root/common/src" "$root/$app/src" -name '*.java')

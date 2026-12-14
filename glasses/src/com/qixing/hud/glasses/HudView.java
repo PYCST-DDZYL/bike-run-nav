@@ -72,6 +72,7 @@ final class HudView extends View {
                     s.lat += d * Math.cos(b) / 111320.0;
                     s.lon += d * Math.sin(b) / (111320.0 * Math.cos(Math.toRadians(s.lat)));
                     s.mdist = Math.max(0, s.mdist - d);
+                    if (s.xd >= 0) s.xd -= d;
                     s.rem = Math.max(0, s.rem - d);
                 }
                 // A dropped link usually comes back within seconds (the watchdog redials at once).
@@ -152,52 +153,76 @@ final class HudView extends View {
         // The map is the screen; everything else is small and sits on top of it.
         drawMap(c, s, new RectF(0, 0, 480, 640));
 
-        // Next turn: a compact card in the top-left corner.
+        // Next turn: a compact card in the top-left corner. Running, the head bobs with every
+        // step and small type blurs: a bigger arrow and distance.
+        boolean run = "run".equals(s.sport);
+        float cardH = run ? 140 : 104, dy = run ? 8 : 0;
         fill.setColor(Color.BLACK);
-        c.drawRect(0, 0, 480, 104, fill);
+        c.drawRect(0, 0, 480, cardH, fill);
         c.save();
-        c.translate(8, 30);
-        c.scale(0.45f, 0.45f);
+        c.translate(8, run ? 22 : 30);
+        float as = run ? 0.62f : 0.45f;
+        c.scale(as, as);
         drawManeuver(c, s.man, s.exit, new RectF(0, 0, 160, 160));
         c.restore();
         String[] du = distParts(s.mdist);
         txt.setTypeface(Typeface.DEFAULT_BOLD);
-        txt.setTextSize(46);
+        txt.setTextSize(run ? 66 : 46);
         txt.setColor(G);
-        float x = 90;
-        c.drawText(du[0], x, 72, txt);
+        float x = run ? 120 : 90;
+        float base = run ? 90 : 72;
+        c.drawText(du[0], x, base, txt);
         float w = txt.measureText(du[0]);
         txt.setTypeface(Typeface.DEFAULT);
-        txt.setTextSize(24);
-        c.drawText(du[1], x + w + 6, 72, txt);
+        txt.setTextSize(run ? 30 : 24);
+        c.drawText(du[1], x + w + 6, base, txt);
         String act = s.mdist > 2000 && "straight".equals(s.man) ? L.t("沿当前道路直行", "Continue straight") : s.act;
         String line = s.road.isEmpty() ? act : act + " · " + s.road;
         boolean then = thenClose(s);
-        drawLeft(c, ellipsize(line, then ? 290 : 380, 22), x, 98, 22, G, false);
+        float ts = run ? 25 : 22;
+        drawLeft(c, ellipsize(line, (then ? 290 : 380) - (x - 90), ts), x, run ? 128 : 98, ts, G, false);
         if (then) {
             // The turn right after this one, the way car navigation shows "then ↱": a rider
             // who knows a second turn is coming can line up for it before the first.
             fill.setColor(GDD);
-            c.drawRoundRect(new RectF(388, 26, 476, 102), 10, 10, fill);
+            c.drawRoundRect(new RectF(388, 26 + dy, 476, 102 + dy), 10, 10, fill);
             txt.setTypeface(Typeface.DEFAULT_BOLD);
             txt.setTextSize(17);
             txt.setColor(G);
             String tw = s.gap < 25 ? L.t("紧接着", "then") : L.t("随后", "then");
-            c.drawText(tw, 432 - txt.measureText(tw) / 2, 46, txt);
+            c.drawText(tw, 432 - txt.measureText(tw) / 2, 46 + dy, txt);
             c.save();
-            c.translate(408, 50);
+            c.translate(408, 50 + dy);
             c.scale(0.3f, 0.3f);
             drawManeuver(c, s.man2, s.exit2, new RectF(0, 0, 160, 160));
             c.restore();
         }
         fill.setColor(GDD);
-        c.drawRect(0, 104, 480, 106, fill);
+        c.drawRect(0, cardH, 480, cardH + 2, fill);
+
+        // A road to cross just ahead (running): a bright bar right under the card, the one thing
+        // on screen that is not about the route, so it is not missed.
+        float y = cardH + 4;
+        if (s.xd >= 0 && s.xd <= 45 && !s.arr) {
+            fill.setColor(G);
+            c.drawRect(0, y, 480, y + 44, fill);
+            String xt = (s.xk & 2) != 0 ? L.t("⚠ 红绿灯 · 看灯过马路", "⚠ Lights · cross on walk signal")
+                    : (s.xk & 1) != 0 ? L.t("⚠ 过马路 · 注意来车", "⚠ Road crossing · watch traffic")
+                    : L.t("⚠ 路口 · 注意来车", "⚠ Side street · watch traffic");
+            drawCentered(c, ellipsize(xt, 460, 28), y + 33, 28, Color.BLACK, true);
+            y += 46;
+        }
 
         // Message (rerouting etc.) just under the card.
         if (!s.msg.isEmpty()) {
             fill.setColor(Color.BLACK);
-            c.drawRect(0, 108, 480, 146, fill);
-            drawCentered(c, ellipsize(s.msg, 460, 24), 136, 24, G, true);
+            c.drawRect(0, y, 480, y + 38, fill);
+            drawCentered(c, ellipsize(s.msg, 460, 24), y + 28, 24, G, true);
+        } else if (!s.connected) {
+            // The link dropped: the turn shown is the last one received. Say so plainly.
+            fill.setColor(Color.BLACK);
+            c.drawRect(0, y, 480, y + 38, fill);
+            drawCentered(c, L.t("与手机断开 · 正在重连…", "Phone link lost · reconnecting…"), y + 28, 24, G, true);
         }
 
         drawStatus(c, s);
@@ -369,6 +394,9 @@ final class HudView extends View {
                     turn ? (float) ((s.mdist + after + 10) / gmpp) : -1);
         }
 
+        // 3b. Road crossings ahead (running): zebra stripes across the route.
+        if (fresh && s.xd >= 0 && s.xd < 200) drawCrossing(c, s, split, s.xd);
+
         // 4. The turn itself: a bright arrow laid on the road through the junction.
         if (turn && routeAhead(s, split, Math.max(0, s.mdist - 32), s.mdist + after, arrow)) {
             stroke.setStrokeCap(Paint.Cap.BUTT);
@@ -405,6 +433,34 @@ final class HudView extends View {
         persp.mapPoints(pt);
         drawMe(c, pt[0], pt[1], G);
         c.restore();
+    }
+
+    private final double[] xa = new double[2], xb = new double[2];
+    private final float[] xp = new float[2], xq = new float[2];
+
+    /** Zebra stripes across the route at dist metres ahead: a road crossing. */
+    private void drawCrossing(Canvas c, HudState s, int split, double dist) {
+        if (!routePoint(s, split, Math.max(0, dist - 4), xa) || !routePoint(s, split, dist + 4, xb)) return;
+        ground(xa[0], xa[1], xp);
+        ground(xb[0], xb[1], xq);
+        float dx = xq[0] - xp[0], dy = xq[1] - xp[1];
+        float len = (float) Math.hypot(dx, dy);
+        if (len < 1) return;
+        dx /= len;
+        dy /= len;
+        float cx = (xp[0] + xq[0]) / 2, cy = (xp[1] + xq[1]) / 2;
+        float px = -dy, py = dx; // across the route
+        stroke.setStrokeCap(Paint.Cap.BUTT);
+        stroke.setColor(Color.BLACK);
+        stroke.setStrokeWidth(26);
+        c.drawLine(cx - px * 34, cy - py * 34, cx + px * 34, cy + py * 34, stroke);
+        stroke.setColor(G);
+        stroke.setStrokeWidth(5);
+        for (int k = -3; k <= 3; k++) {
+            float ox = cx + px * k * 10, oy = cy + py * k * 10;
+            c.drawLine(ox - dx * 10, oy - dy * 10, ox + dx * 10, oy + dy * 10, stroke);
+        }
+        stroke.setStrokeCap(Paint.Cap.ROUND);
     }
 
     /** Route ahead of me between d0 and d1 metres along the route, as a ground-pixel path. */

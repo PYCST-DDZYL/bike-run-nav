@@ -63,7 +63,10 @@ public class MainActivity extends Activity {
     private GradientDrawable glassesDot, gpsDot;
     private TurnArrow navArrow;
     private View emptyCard;
-    private LinearLayout searchRow, settingsPanel;
+    private LinearLayout searchRow, settingsPanel, sportRow;
+    private TextView titleView, subtitleView, rideBtn, runBtn;
+    /** Router.RIDE or Router.RUN, as picked on the home screen; remembered. */
+    private String sport = Router.RIDE;
     private View navSpacer, settingsSpacer;
     private boolean settingsOpen, simMode, wasNav;
     private CheckBox voice;
@@ -293,11 +296,12 @@ public class MainActivity extends Activity {
         top.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
+        sport = Router.RUN.equals(prefs.getString("sport", Router.RIDE)) ? Router.RUN : Router.RIDE;
         TextView title = text(28, TEXT, true);
-        title.setText(L.t("骑行导航", "Bike Nav HUD"));
+        titleView = title;
         titles.addView(title);
         TextView subtitle = text(13, TEXT2, false);
-        subtitle.setText(L.t("戴上眼镜，跟着箭头骑", "Glasses on, follow the arrow"));
+        subtitleView = subtitle;
         titles.addView(subtitle, lp(-2, -2, 0, 2));
         top.addView(titles, new LinearLayout.LayoutParams(0, -2, 1));
         settingsBtn = button(settingsOpen ? L.t("完成", "Done") : L.t("设置", "Settings"), 0, GREEN, LINE, 48, v -> {
@@ -365,6 +369,18 @@ public class MainActivity extends Activity {
         View navSpace = new View(this);
         navSpacer = navSpace;
         root.addView(navSpace, lp(-1, 0, 1, 0));
+
+        // ---- not riding: cycling or running (one tap; remembered), then search and places
+        sportRow = new LinearLayout(this);
+        sportRow.setOrientation(LinearLayout.HORIZONTAL);
+        rideBtn = button("", 0, TEXT2, LINE, 48, v -> setSport(Router.RIDE));
+        runBtn = button("", 0, TEXT2, LINE, 48, v -> setSport(Router.RUN));
+        sportRow.addView(rideBtn, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(0, -2, 1);
+        rl.leftMargin = dp(10);
+        sportRow.addView(runBtn, rl);
+        root.addView(sportRow, lp(-1, -2, 0, 12));
+        applySport();
 
         // ---- not riding: search and places; tapping a place starts the ride
         searchRow = new LinearLayout(this);
@@ -577,6 +593,34 @@ public class MainActivity extends Activity {
         return wrap;
     }
 
+    private void setSport(String to) {
+        if (to.equals(sport)) return;
+        sport = to;
+        getSharedPreferences("p", MODE_PRIVATE).edit().putString("sport", to).apply();
+        applySport();
+        Toast.makeText(this, Router.RUN.equals(to)
+                ? L.t("跑步模式：走人行道和步道，过马路前会提醒", "Running: pavements and footpaths, with a warning before each road crossing")
+                : L.t("骑行模式：走自行车道和适合骑车的路", "Cycling: bike lanes and bike-friendly roads"), Toast.LENGTH_SHORT).show();
+    }
+
+    /** Title and the two mode buttons for the current mode. */
+    private void applySport() {
+        boolean run = Router.RUN.equals(sport);
+        titleView.setText(run ? L.t("跑步导航", "Run Nav HUD") : L.t("骑行导航", "Bike Nav HUD"));
+        subtitleView.setText(run ? L.t("戴上眼镜，跟着箭头跑", "Glasses on, follow the arrow")
+                : L.t("戴上眼镜，跟着箭头骑", "Glasses on, follow the arrow"));
+        styleMode(rideBtn, L.t("🚴 骑行", "🚴 Cycling"), !run);
+        styleMode(runBtn, L.t("🏃 跑步", "🏃 Running"), run);
+    }
+
+    private void styleMode(TextView b, String label, boolean on) {
+        b.setText(label);
+        b.setTextColor(on ? ON_GREEN : TEXT2);
+        GradientDrawable g = shape(on ? GREEN : 0, 14);
+        if (!on) g.setStroke(dp(1.5f), LINE);
+        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), g, null));
+    }
+
     /** Three screens, one at a time: settings, the ride, or search and places. */
     private void setButtons() {
         NavService s = NavService.I;
@@ -589,6 +633,7 @@ public class MainActivity extends Activity {
         stopBtn.setVisibility(ride ? View.VISIBLE : View.GONE);
         navSpacer.setVisibility(ride ? View.VISIBLE : View.GONE);
         boolean find = !nav && !set;
+        sportRow.setVisibility(find ? View.VISIBLE : View.GONE);
         searchRow.setVisibility(find ? View.VISIBLE : View.GONE);
         info.setVisibility(find ? View.VISIBLE : View.GONE);
         list.setVisibility(find ? View.VISIBLE : View.GONE);
@@ -624,8 +669,8 @@ public class MainActivity extends Activity {
         gpsVal.setText(p);
         gpsDot.setColor(!located ? GREY : accM >= 0 && accM <= 10 ? GREEN : AMBER);
         if (s.navigating && s.route != null) {
-            navMode.setText(Router.profileName(s.route.profile) + L.t("路线", " route"));
-            navMode.setTextColor("bike".equals(s.route.profile) ? GREEN : AMBER);
+            navMode.setText(Router.routeName(s.route));
+            navMode.setTextColor(Router.preferred(s.route.sport).equals(s.route.profile) ? GREEN : AMBER);
             double fraction = s.route.totalDist > 0 ? 1 - s.uiRem / s.route.totalDist : 0;
             navProgress.setProgress((int) Math.round(Math.max(0, Math.min(1, fraction)) * 1000));
             String nextTurn = s.arrived ? L.t("已到达目的地", "You have arrived")
@@ -637,7 +682,9 @@ public class MainActivity extends Activity {
             navBig.setTextSize(nextTurn.length() > 18 ? 22 : nextTurn.length() > 13 ? 25 : 28);
             String road = s.uiRoad;
             String msg = s.uiMsg;
-            navWarning.setVisibility("car".equals(s.route.profile) ? View.VISIBLE : View.GONE);
+            String warn = Router.warning(s.route);
+            if (!warn.isEmpty()) navWarning.setText("⚠ " + warn);
+            navWarning.setVisibility(warn.isEmpty() ? View.GONE : View.VISIBLE);
             String then = s.arrived ? "" : s.uiThen;
             navSmall.setText((TextUtils.isEmpty(road) ? "" : road + "\n")
                     + (TextUtils.isEmpty(then) ? "" : L.t("随后 ", "Then ") + then + "\n")
@@ -919,14 +966,16 @@ public class MainActivity extends Activity {
             Toast.makeText(this, L.t("模拟将从上次定位的位置出发", "Simulation will start from the last known location."),
                     Toast.LENGTH_LONG).show();
         }
-        info.setText(L.t("正在规划去 ", "Planning a route to ") + p.name + L.t(" 的骑行路线…", " …"));
+        info.setText(L.t("正在规划去 ", "Planning a route to ") + p.name
+                + (Router.RUN.equals(sport) ? L.t(" 的跑步路线…", " …") : L.t(" 的骑行路线…", " …")));
+        final String mode = sport;
         final int request = ++routeGeneration;
         if (routeTask != null) routeTask.cancel(true);
         pending = null;
         setButtons();
         routeTask = bg.submit(() -> {
             try {
-                Route r = Router.fetch(l.getLatitude(), l.getLongitude(), p.lat, p.lon, p.name);
+                Route r = Router.fetch(l.getLatitude(), l.getLongitude(), p.lat, p.lon, p.name, mode);
                 ui.post(() -> {
                     if (request == routeGeneration) go(r, p, "");
                 });
@@ -953,9 +1002,7 @@ public class MainActivity extends Activity {
         pendingPlace = p;
         start(simMode);
         info.setText("");
-        String warn = "car".equals(r.profile)
-                ? L.t("骑行路线服务暂时不可用，这是驾车路线，可能经过禁止自行车的道路（如高速）",
-                "The cycling route service is unavailable. This is a driving route and may use roads closed to bicycles.") : "";
+        String warn = Router.warning(r);
         String msg = (warn + note).trim();
         if (!msg.isEmpty()) Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
     }
@@ -964,9 +1011,15 @@ public class MainActivity extends Activity {
         NavService s = NavService.I;
         if (s == null || pending == null) return;
         s.simDetour = false;
-        s.simSpeed = 5.0;
+        s.simSpeed = pending.run() ? 3.0 : 5.0;
         s.startNav(pending, sim);
         if (pendingPlace != null) saveRecent(pendingPlace);
+    }
+
+    /** --es sport run: the test hooks plan a running route (default: the mode picked on screen). */
+    private String testSport(Intent it) {
+        String v = it.getStringExtra("sport");
+        return v == null ? sport : Router.RUN.equals(v) ? Router.RUN : Router.RIDE;
     }
 
     /** adb test hook: --es sim_from "lat,lon" --es sim_to "lat,lon" runs a simulated ride. */
@@ -990,7 +1043,7 @@ public class MainActivity extends Activity {
                 Location l = NavService.I.last;
                 bg.execute(() -> {
                     try {
-                        Route r = Router.fetch(l.getLatitude(), l.getLongitude(), p.lat, p.lon, p.name);
+                        Route r = Router.fetch(l.getLatitude(), l.getLongitude(), p.lat, p.lon, p.name, testSport(it));
                         ui.post(() -> {
                             pending = r;
                             pendingPlace = p;
@@ -1020,11 +1073,11 @@ public class MainActivity extends Activity {
             final String name = it.getStringExtra("sim_name") == null ? L.t("测试终点", "Test destination") : it.getStringExtra("sim_name");
             bg.execute(() -> {
                 try {
-                    Route r = Router.fetch(fl, fo, tl, to2, name);
+                    Route r = Router.fetch(fl, fo, tl, to2, name, testSport(it));
                     ui.post(() -> {
                         pending = r;
                         NavService.I.simDetour = it.getBooleanExtra("sim_detour", false);
-                        NavService.I.simSpeed = Math.max(1, Math.min(40, it.getFloatExtra("sim_speed", 5f)));
+                        NavService.I.simSpeed = Math.max(1, Math.min(40, it.getFloatExtra("sim_speed", r.run() ? 3f : 5f)));
                         NavService.I.startNav(r, true);
                     });
                 } catch (Exception e) {

@@ -10,8 +10,16 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-/** Free routing through public OSRM servers. Bicycle first, then walking, then car as last resort. */
+/**
+ * Free routing through public OSRM servers. Riding: bicycle first, then walking, then car as last
+ * resort. Running: walking first (pavements, footpaths, parks), then bicycle, then car.
+ */
 final class Router {
+    /** The two modes the user picks on the home screen. */
+    static final String RIDE = "ride", RUN = "run";
+    /** Time estimates when the server's own does not fit the mode, m/s (running: about 6 min/km). */
+    static final double RIDE_SPEED = 4.5, RUN_SPEED = 2.8;
+
     /** Profile ids: "bike", "foot", "car". */
     private static final String[][] SERVERS = {
             {"bike", "https://routing.openstreetmap.de/routed-bike/route/v1/driving/"},
@@ -28,15 +36,69 @@ final class Router {
         return L.t("骑行", "Cycling");
     }
 
+    /** Which server to try first for each mode. */
+    static String[][] serversFor(String sport) {
+        if (RUN.equals(sport)) return new String[][]{SERVERS[1], SERVERS[0], SERVERS[2]};
+        return SERVERS;
+    }
+
+    /** The routing profile a mode is meant to use; any other one is a fallback. */
+    static String preferred(String sport) {
+        return RUN.equals(sport) ? "foot" : "bike";
+    }
+
+    static String sportName(String sport) {
+        return RUN.equals(sport) ? L.t("跑步", "Running") : L.t("骑行", "Cycling");
+    }
+
+    /** "跑步路线" / "骑行路线" / "步行路线" ... for the ride card. */
+    static String routeName(Route r) {
+        String n = RUN.equals(r.sport) && "foot".equals(r.profile) ? L.t("跑步", "Running") : profileName(r.profile);
+        return n + L.t("路线", " route");
+    }
+
+    /** A warning to show when the route is not the kind the mode asked for, or "". */
+    static String warning(Route r) {
+        if (RUN.equals(r.sport)) {
+            if ("car".equals(r.profile))
+                return L.t("跑步路线服务暂时不可用，这是驾车路线，可能没有人行道（如高速），请注意安全",
+                        "The running route service is unavailable. This is a driving route and may have no pavement.");
+            if ("bike".equals(r.profile))
+                return L.t("跑步路线服务暂时不可用，这是骑行路线，部分路段可能没有人行道",
+                        "The running route service is unavailable. This is a cycling route; parts may have no pavement.");
+            return "";
+        }
+        if ("car".equals(r.profile))
+            return L.t("骑行路线服务暂时不可用，这是驾车路线，可能经过禁止自行车的道路（如高速）",
+                    "The cycling route service is unavailable. This is a driving route and may use roads closed to bicycles.");
+        return "";
+    }
+
+    /** The same warning, short enough to say at the start of a ride ("" when none). */
+    static String spokenWarning(Route r) {
+        if (warning(r).isEmpty()) return "";
+        if (RUN.equals(r.sport))
+            return L.t("。注意，跑步路线服务不可用，这是" + profileName(r.profile) + "路线，可能没有人行道",
+                    " Warning: the running route service is unavailable. This is a "
+                            + profileName(r.profile).toLowerCase(Locale.US) + " route and may have no pavement.");
+        return L.t("。注意，骑行路线服务不可用，这是驾车路线，请留意禁止自行车的道路",
+                " Warning: the cycling route service is unavailable. This is a driving route. Watch for roads closed to bicycles.");
+    }
+
     static Route fetch(double fromLat, double fromLon, double toLat, double toLon, String destName)
             throws IOException {
+        return fetch(fromLat, fromLon, toLat, toLon, destName, RIDE);
+    }
+
+    static Route fetch(double fromLat, double fromLon, double toLat, double toLon, String destName, String sport)
+            throws IOException {
         IOException last = null;
-        for (String[] s : SERVERS) {
+        for (String[] s : serversFor(sport)) {
             if (Thread.currentThread().isInterrupted()) throw new IOException("Route request superseded");
             String url = s[1] + String.format(Locale.US, "%.6f,%.6f;%.6f,%.6f", fromLon, fromLat, toLon, toLat)
                     + "?overview=full&geometries=polyline&steps=true&alternatives=false";
             try {
-                return finish(Http.get(url), s[0], destName, toLat, toLon);
+                return finish(Http.get(url), s[0], sport, destName, toLat, toLon);
             } catch (IOException e) {
                 last = e;
             } catch (Exception e) {
@@ -47,18 +109,29 @@ final class Router {
     }
 
     /** Rebuilds a route from a saved server response (used to continue a ride without network). */
-    static Route fromSaved(String raw, String profile, String destName, double toLat, double toLon)
+    static Route fromSaved(String raw, String header, String destName, double toLat, double toLon)
             throws Exception {
-        return finish(raw, profile, destName, toLat, toLon);
+        // header: "bike" (saved by 1.9.5 and earlier) or "foot,run".
+        String[] h = header.trim().split(",");
+        return finish(raw, h[0], h.length > 1 ? h[1] : RIDE, destName, toLat, toLon);
     }
 
-    private static Route finish(String raw, String profile, String destName, double toLat, double toLon)
+    /** First line of the saved-route file: profile and mode. */
+    static String savedHeader(Route r) {
+        return r.profile + "," + r.sport;
+    }
+
+    private static Route finish(String raw, String profile, String sport, String destName, double toLat, double toLon)
             throws Exception {
         Route r = parse(raw);
         if (!r.endsNear(toLat, toLon, 500))
             throw new IOException(L.t("路线终点离目的地太远", "route ends too far from destination"));
         r.raw = raw;
         r.profile = profile;
+        r.sport = RUN.equals(sport) ? RUN : RIDE;
+        // The servers time walking routes at walking pace and driving routes at car speed.
+        if (RUN.equals(r.sport)) r.totalDur = r.totalDist / RUN_SPEED;
+        else if (!"bike".equals(profile)) r.totalDur = r.totalDist / RIDE_SPEED;
         r.destName = destName == null ? "" : destName;
         r.destLat = toLat;
         r.destLon = toLon;

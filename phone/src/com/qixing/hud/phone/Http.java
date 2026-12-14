@@ -35,6 +35,31 @@ final class Http {
         }
     }
 
+    /** Form POST (application/x-www-form-urlencoded); for queries too long for a URL. */
+    static String post(String url, String form) throws IOException {
+        if (offline) throw new IOException("offline (test)");
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setConnectTimeout(10000);
+        c.setReadTimeout(60000); // Overpass may queue a request for a while
+        c.setDoOutput(true);
+        c.setRequestMethod("POST");
+        c.setRequestProperty("User-Agent", UA);
+        c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
+        try {
+            byte[] body = form.getBytes(StandardCharsets.UTF_8);
+            c.setFixedLengthStreamingMode(body.length);
+            try (java.io.OutputStream o = c.getOutputStream()) {
+                o.write(body);
+            }
+            int code = c.getResponseCode();
+            if (code < 200 || code >= 300) throw new IOException("HTTP " + code);
+            InputStream in = c.getInputStream();
+            return in == null ? "" : readAll(in);
+        } finally {
+            c.disconnect();
+        }
+    }
+
     static String enc(String s) {
         try {
             return URLEncoder.encode(s, "UTF-8");

@@ -24,6 +24,12 @@ final class Tracker {
     double brg;          // heading to show, degrees
     boolean snapped;
 
+    /**
+     * Below this speed (m/s) the GPS heading is not trusted. Phones report a usable heading from
+     * jogging pace on; running sets it lower than riding (Route.run()).
+     */
+    double minMove = 2;
+
     private Route route;
     private Route.Match match;
     private long lastNs;
@@ -49,11 +55,11 @@ final class Tracker {
             route = r;
         }
         Route.Match m = r.project(la, lo, match == null ? -1 : match.seg,
-                spd > 2 ? gpsBrg : Double.NaN);
+                spd > minMove ? gpsBrg : Double.NaN);
         match = m;
         double routeBrg = bearingAround(r, m.along);
         // Riding the route the wrong way (turned back): predict backwards and keep the GPS heading.
-        boolean backwards = !Double.isNaN(gpsBrg) && spd > 2 && angle(gpsBrg, routeBrg) > 120;
+        boolean backwards = !Double.isNaN(gpsBrg) && spd > minMove && angle(gpsBrg, routeBrg) > 120;
         snapped = m.off <= SNAP;
         if (!snapped || along < 0) {
             along = m.along;
@@ -89,7 +95,7 @@ final class Tracker {
      * which is much steadier than the position, so a noisy fix beside the route does not count.
      */
     boolean movingAway(Route r, Route.Match m, double la, double lo, double spd, double gpsBrg, double minOff) {
-        if (Double.isNaN(gpsBrg) || spd < 2 || m.off < minOff) return false;
+        if (Double.isNaN(gpsBrg) || spd < minMove || m.off < minOff) return false;
         r.pointAt(m.along, a);
         double away = Geo.bearing(a[0], a[1], la, lo);
         return angle(gpsBrg, away) < 50;

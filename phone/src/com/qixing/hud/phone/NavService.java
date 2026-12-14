@@ -76,6 +76,13 @@ public class NavService extends Service {
     private double speedAvg;
     private boolean offAnnounced, rerouteFailSpoken;
     private long msgUntil;
+    // The glasses link during a ride: when it drops, say so on the phone (the prompts move to the
+    // phone's speaker by themselves) and say again when it is back. A few seconds' grace, so a
+    // switch between Bluetooth and Wi-Fi is not announced.
+    private boolean glassesSeen, glassesLostSpoken;
+    private long glassesLostAt;
+    static final long GLASSES_LOST_MS = 5000;
+    private int crossingTries;
     private String notifTitle;
     private long notifAt;
 
@@ -245,9 +252,15 @@ public class NavService extends Service {
             arrived = false;
             rerouting = false;
             tracker.reset();
+            tracker.minMove = r.run() ? 1.6 : 2;
             offCount = 0;
             awayCount = 0;
             rejected = 0;
+            glassesSeen = !link.clients.isEmpty();
+            glassesLostSpoken = false;
+            glassesLostAt = 0;
+            crossingTries = 0;
+            loadCrossings(r);
             speedAvg = 0;
             lastRerouteAt = 0;
             offAnnounced = false;
@@ -268,13 +281,14 @@ public class NavService extends Service {
             if (!sim) saveResume(r);
             if (!cpuLock.isHeld()) cpuLock.acquire(6 * 60 * 60 * 1000L);
             long mins = Math.max(1, Math.round(r.totalDur / 60));
-            boolean car = "car".equals(r.profile);
+            String sport = r.run() ? "跑步" : "";
+            String startEn = sim ? "Simulated " + (r.run() ? "running " : "") + "navigation started. "
+                    : r.run() ? "Running navigation started. " : "Navigation started. ";
             speak(L.en
-                    ? (sim ? "Simulated navigation started. " : "Navigation started. ") + sayDist(r.totalDist)
-                    + ", about " + mins + (mins == 1 ? " minute." : " minutes.")
-                    + (car ? " Warning: the cycling route service is unavailable. This is a driving route. Watch for roads closed to bicycles." : "")
-                    : "开始" + (sim ? "模拟" : "") + "导航，全程" + Geo.fmtDist(r.totalDist) + "，大约" + mins + "分钟"
-                    + (car ? "。注意，骑行路线服务不可用，这是驾车路线，请留意禁止自行车的道路" : ""));
+                    ? startEn + sayDist(r.totalDist)
+                    + ", about " + mins + (mins == 1 ? " minute." : " minutes.") + Router.spokenWarning(r)
+                    : "开始" + (sim ? "模拟" : "") + sport + "导航，全程" + Geo.fmtDist(r.totalDist) + "，大约" + mins + "分钟"
+                    + Router.spokenWarning(r));
             updateNotif(L.t("导航中：", "Navigating: ") + r.destName, L.t("全程 ", "Total ") + Geo.fmtDist(r.totalDist));
             if (sim) {
                 simAlong = 0;
@@ -328,6 +342,7 @@ public class NavService extends Service {
     private final Runnable heartbeat = new Runnable() {
         @Override
         public void run() {
+            watchGlasses();
             if (SystemClock.elapsedRealtime() - lastStateAt > 1500) {
                 // No fresh fix: refresh the glasses (GPS-weak flag, clock) without re-judging position.
                 if (navigating && route != null && last != null && !simulating) processNav(last, false);
@@ -443,7 +458,10 @@ public class NavService extends Service {
 
         // Off-route -> reroute.
         if (fresh && (!simulating || simDetour) && !arrived) {
-            double limit = Math.max(35, acc * 1.3);
+            // Running routes often follow a pavement a few metres beside the mapped road, and a
+            // runner cuts across squares: a little more room before calling it off route.
+            boolean run = r.run();
+            double limit = Math.max(run ? 40 : 35, acc * 1.3);
             if (m.off > limit && acc < 60) {
                 offCount++;
             } else if (m.off <= limit) {
@@ -453,9 +471,9 @@ public class NavService extends Service {
             // A wrong turn (missed the turn, or turned one street early) shows up sooner as riding
             // away from the route than as 3 fixes beyond the limit.
             boolean away = acc < 60 && tracker.movingAway(r, m, la, lo, spd,
-                    loc.hasBearing() ? loc.getBearing() : Double.NaN, Math.max(AWAY_OFF, acc));
+                    loc.hasBearing() ? loc.getBearing() : Double.NaN, Math.max(run ? 25 : AWAY_OFF, acc));
             awayCount = away ? awayCount + 1 : 0;
-            if ((offCount >= 3 || awayCount >= AWAY_FIXES) && !rerouting
+            if ((offCount >= (run ? 4 : 3) || awayCount >= (run ? 3 : AWAY_FIXES)) && !rerouting
                     && (lastRerouteAt == 0 || SystemClock.elapsedRealtime() - lastRerouteAt > 12000)) {
                 reroute(la, lo);
             }
@@ -537,7 +555,7 @@ public class NavService extends Service {
 
         // ETA: blend measured speed with the router's estimate.
         double remDur = r.totalDist > 0 ? r.totalDur * rem / r.totalDist : 0;
-        if (speedAvg > 2.0) remDur = rem / speedAvg;
+        if (speedAvg > (r.run() ? 1.5 : 2.0)) remDur = rem / speedAvg;
         long eta = System.currentTimeMillis() + (long) (remDur * 1000);
 
         double brg = tracker.brg;
@@ -583,6 +601,15 @@ public class NavService extends Service {
             if (rlen >= 0 && !arrived) j.put("rlen", Math.round(rlen));
             j.put("rem", Math.round(rem));
             j.put("eta", eta);
+            if (r.run()) {
+                j.put("sport", Router.RUN);
+                // The next road crossing, for the warning on the glasses.
+                double[] x = arrived ? null : Crossings.nextAfter(r.crossings, along - 3);
+                if (x != null && x[0] - along <= 150) {
+                    j.put("xd", Math.round(x[0] - along));
+                    j.put("xk", (int) x[1]);
+                }
+            }
             j.put("dest", r.destName);
             j.put("msg", uiMsg);
             j.put("arr", arrived);
@@ -624,6 +651,66 @@ public class NavService extends Service {
         updateNotif(idleTitle(), idleText());
     }
 
+    /**
+     * Road crossings for a running route come from a second free service (OpenStreetMap roads).
+     * Tried three times, 20 s apart (each time every server in turn); if all fail, the runner is
+     * told, and the ride goes on with turn prompts only.
+     */
+    private void loadCrossings(Route r) {
+        if (!r.run() || r.crossings.length > 0) return;
+        final int tryNo = ++crossingTries;
+        net.execute(() -> {
+            try {
+                double[][] x = Crossings.fetch(r);
+                r.crossings = x;
+                Log.i(TAG, "crossings: " + x.length);
+            } catch (Exception e) {
+                Log.w(TAG, "crossings: " + e);
+                h.post(() -> {
+                    if (!navigating || route != r || crossingTries != tryNo) return;
+                    if (tryNo < 3) {
+                        h.postDelayed(() -> {
+                            if (navigating && route == r && crossingTries == tryNo) loadCrossings(r);
+                        }, 20000);
+                    } else if (!arrived) {
+                        // Never let the warnings go missing without a word.
+                        speak(L.t("过马路提醒暂时不可用，请自己注意路口和来车",
+                                "Road crossing warnings are unavailable. Watch for traffic at every junction."));
+                        uiMsg = L.t("过马路提醒暂时不可用（地图服务繁忙）", "Crossing warnings unavailable (map service busy)");
+                        msgUntil = SystemClock.elapsedRealtime() + 15000;
+                    }
+                });
+            }
+        });
+    }
+
+    /** Called once a second: tells the rider when the glasses drop out mid-ride and when they are back. */
+    private void watchGlasses() {
+        boolean on = !link.clients.isEmpty();
+        if (!navigating || arrived) {
+            glassesSeen = on;
+            glassesLostAt = 0;
+            glassesLostSpoken = false;
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        if (on) {
+            if (glassesLostSpoken) speak(L.t("眼镜已重新连接", "Glasses reconnected."));
+            glassesSeen = true;
+            glassesLostAt = 0;
+            glassesLostSpoken = false;
+        } else if (glassesSeen) {
+            if (glassesLostAt == 0) glassesLostAt = now;
+            if (!glassesLostSpoken && now - glassesLostAt >= GLASSES_LOST_MS) {
+                glassesLostSpoken = true;
+                // With no glasses connected, speak() uses the phone's own speaker.
+                speak(L.t("眼镜连接断开，正在重连。导航语音改由手机播报", "Glasses disconnected. Reconnecting. Voice prompts now play on the phone."));
+                uiMsg = L.t("眼镜已断开，正在重连…", "Glasses disconnected. Reconnecting…");
+                msgUntil = now + 10000;
+            }
+        }
+    }
+
     private void reroute(double la, double lo) {
         Route r = route;
         if (r == null) return;
@@ -637,12 +724,15 @@ public class NavService extends Service {
         final String dName = r.destName;
         net.execute(() -> {
             try {
-                Route nr = Router.fetch(la, lo, dLat, dLon, dName);
+                Route nr = Router.fetch(la, lo, dLat, dLon, dName, r.sport);
                 h.post(() -> {
                     if (!navigating || arrived || route != r) return;
                     rerouting = false;
                     route = nr;
                     tracker.reset();
+                    tracker.minMove = nr.run() ? 1.6 : 2;
+                    crossingTries = 0;
+                    loadCrossings(nr);
                     offCount = 0;
                     awayCount = 0;
                     uiMsg = "";
@@ -652,8 +742,7 @@ public class NavService extends Service {
                     }
                     sendRoute(nr);
                     if (!simulating) saveResume(nr);
-                    speak(L.t("已重新规划路线", "Route updated.") + ("car".equals(nr.profile)
-                            ? L.t("。注意，骑行路线服务不可用，这是驾车路线", " Warning: the cycling route service is unavailable. This is a driving route.") : ""));
+                    speak(L.t("已重新规划路线", "Route updated.") + Router.spokenWarning(nr));
                     rerouteFailSpoken = false;
                 });
             } catch (Exception e) {
@@ -748,7 +837,7 @@ public class NavService extends Service {
         } catch (Exception ignored) {
         }
         // Keep the route itself too, so the ride can be continued even with no network.
-        final String profile = r.profile, raw = r.raw;
+        final String profile = Router.savedHeader(r), raw = r.raw;
         final java.io.File f = savedRouteFile(this);
         net.execute(() -> {
             try {

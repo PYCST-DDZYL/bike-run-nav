@@ -170,7 +170,16 @@ public class HudService extends Service {
         HudState session = new HudState();
         session.connected = true;
         session.kind = c.kind;
-        st = session;
+        // Mid-ride, keep the last turn on screen (marked as reconnecting) until the new link
+        // has actually delivered something: a link that opens and then says nothing (a phone app
+        // still starting, a half-dead socket) must not blank the turn into the idle screen.
+        HudState prev = st;
+        boolean hold;
+        synchronized (prev) {
+            hold = !prev.connected && prev.nav && !prev.arr && prev.stateAt > 0
+                    && System.currentTimeMillis() - prev.stateAt < HudView.HOLD_MS;
+        }
+        if (!hold) st = session;
         Log.i(TAG, "connected via " + c.kind);
         if ("bt".equals(c.kind)) saveBtAddr(c);
         notifyUpdate(null);
@@ -207,6 +216,7 @@ public class HudService extends Service {
                     continue;
                 }
                 String type = session.apply(line);
+                if (type != null && st != session) st = session;
                 if (type != null) notifyUpdate(type);
             }
         } catch (Throwable e) {
@@ -217,6 +227,9 @@ public class HudService extends Service {
             synchronized (session) {
                 session.connected = false;
                 session.kind = "";
+                // Lost mid-ride: warn with a sound (the voice prompts came from the phone, so
+                // without a sound a rider may not notice for a long time).
+                if (session.nav && !session.arr && session.stateAt > 0) lostAt = SystemClock.elapsedRealtime();
             }
             active.compareAndSet(c, null);
             notifyUpdate(null);
@@ -406,11 +419,45 @@ public class HudService extends Service {
         }
     }
 
+    /** When the link dropped mid-ride (0: not lost), and how many warning sounds were played. */
+    private volatile long lostAt;
+    private int lostBeeps;
+    /** Warning sounds this long after the link dropped mid-ride, ms: none for a quick redial. */
+    static final long[] LOST_BEEPS = {4000, 20000, 45000};
+
+    private void watchLink(Conn c, long now) {
+        long t = lostAt;
+        if (t == 0) return;
+        // Back only once the phone is sending again (an open socket alone proves nothing):
+        // one rising tone, if the rider heard the warning.
+        HudState cur = st;
+        boolean data;
+        synchronized (cur) {
+            data = cur.connected && cur.stateAt > 0;
+        }
+        if (c != null && data) {
+            if (lostBeeps > 0) voice.tone(false);
+            lostAt = 0;
+            lostBeeps = 0;
+            return;
+        }
+        if (lostBeeps < LOST_BEEPS.length && now - t >= LOST_BEEPS[lostBeeps]) {
+            lostBeeps++;
+            voice.tone(true);
+            main.post(this::wake);
+        }
+    }
+
     private void watchdog() {
         long lastWifiCheck = 0;
         while (running) {
             Conn c = active.get();
             long now = SystemClock.elapsedRealtime();
+            try {
+                watchLink(c, now);
+            } catch (Throwable e) {
+                Log.w(TAG, "watch link: " + e);
+            }
             if (c != null && now - c.lastRx > 9000) {
                 Log.i(TAG, "no data from phone, reconnecting");
                 c.close();
