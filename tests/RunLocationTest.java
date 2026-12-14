@@ -40,6 +40,11 @@ public final class RunLocationTest {
         System.out.printf("10 s without GPS: largest error %.1f m with steps%n", gap);
         check(gap < 12, "through a 10 s gap within 12 m: " + gap);
 
+        // ---- jogging on the spot at a red light: GPS says standing, the steps keep coming
+        double ahead = jogOnTheSpot();
+        System.out.printf("jogging on the spot 30 s: shown %.1f m ahead%n", ahead);
+        check(ahead < 3, "no drifting past the junction while jogging on the spot: " + ahead);
+
         System.out.println("RunLocationTest passed");
     }
 
@@ -75,6 +80,35 @@ public final class RunLocationTest {
                 tr.update(r, LAT0 + (truth + err) / KY, LON0, gpsSpd, 0, ns);
             }
             if (s > 5) worst = Math.max(worst, Math.abs(tr.along - truth));
+        }
+        return worst;
+    }
+
+    /** Runs to 200 m, then jogs on the spot for 30 s; returns how far ahead of 200 m it shows. */
+    private static double jogOnTheSpot() {
+        Route r = new Route();
+        int n = 101;
+        r.lat = new double[n];
+        r.lon = new double[n];
+        for (int i = 0; i < n; i++) {
+            r.lat[i] = LAT0 + i * 10 / KY;
+            r.lon[i] = LON0;
+        }
+        r.buildCum();
+        Tracker tr = new Tracker();
+        tr.minMove = 1.6;
+        Random rnd = new Random(3);
+        long ns = 1_000_000_000L;
+        double at = 0, worst = 0;
+        for (int s = 0; s < 100; s++) {
+            ns += 1_000_000_000L;
+            boolean jogging = at >= 200;
+            if (!jogging) at += 3;
+            double err = rnd.nextGaussian() * 4;
+            tr.acc = 15;
+            tr.stepSpd = 2.7; // the step detector keeps counting either way
+            tr.update(r, LAT0 + (at + err) / KY, LON0, jogging ? Math.abs(rnd.nextGaussian() * 0.3) : 3, 0, ns);
+            if (jogging && s > 75) worst = Math.max(worst, tr.along - 200);
         }
         return worst;
     }

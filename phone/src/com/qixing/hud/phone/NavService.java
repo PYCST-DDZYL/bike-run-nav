@@ -397,6 +397,16 @@ public class NavService extends Service {
     private final Runnable heartbeat = new Runnable() {
         @Override
         public void run() {
+            // An exception on this thread would close the app mid-ride: never let one out.
+            try {
+                beat();
+            } catch (Throwable t) {
+                Log.w(TAG, "heartbeat: " + t);
+            }
+            h.postDelayed(this, 1000);
+        }
+
+        private void beat() {
             watchGlasses();
             if (SystemClock.elapsedRealtime() - lastStateAt > 1500) {
                 // No fresh fix: refresh the glasses (GPS-weak flag, clock) without re-judging position.
@@ -404,7 +414,10 @@ public class NavService extends Service {
                 boolean coast = false;
                 if (navigating && route != null && route.run() && stepsOn && !simulating && !arrived) {
                     double v = steps.speed(SystemClock.elapsedRealtimeNanos());
-                    if (v > 0 && coasted < MAX_COAST) {
+                    // Only if the last fix showed real movement (not jogging on the spot).
+                    Location lf = last;
+                    boolean wasMoving = lf != null && lf.hasSpeed() && lf.getSpeed() > 0.8;
+                    if (v > 0 && wasMoving && coasted < MAX_COAST) {
                         double d = Math.min(v * 1.0, MAX_COAST - coasted);
                         coasted += d;
                         tracker.coast(route, d, SystemClock.elapsedRealtimeNanos());
@@ -420,7 +433,6 @@ public class NavService extends Service {
                 // 9-second watchdog would drop and redial it over and over.
                 if (SystemClock.elapsedRealtime() - lastStateAt > 2500) link.sendOnce("{\"type\":\"ping\"}");
             }
-            h.postDelayed(this, 1000);
         }
     };
 

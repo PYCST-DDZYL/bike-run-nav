@@ -18,6 +18,8 @@ final class Tracker {
     static final double SNAP = 25;
     /** A fix this far from the prediction is taken as it is (a U-turn, a jump, a new route). */
     static final double RESET = 30;
+    /** Standing still, GPS wobble smaller than this does not move the position. */
+    static final double STILL = 6;
 
     double along = -1;   // smoothed distance along the route, metres
     double lat, lon;     // position to show
@@ -71,7 +73,9 @@ final class Tracker {
             along = m.along;
         } else if (nowNs > lastNs) {
             double dt = Math.min(3, (nowNs - lastNs) / 1e9);
-            boolean steps = stepSpd > 0;
+            // Steps count only while GPS also says "moving": a runner jogging on the spot at a red
+            // light keeps stepping, and must not drift forward past the junction.
+            boolean steps = stepSpd > 0 && spd > 0.8;
             double v = steps && (acc > 12 || spd < minMove) ? stepSpd : spd;
             double pred = along + (backwards ? -v : v) * dt;
             double diff = m.along - pred;
@@ -79,11 +83,15 @@ final class Tracker {
             double reset = steps ? Math.max(RESET, acc * 1.5) : RESET;
             double k = steps ? (acc <= 8 ? 0.5 : acc <= 15 ? 0.2 : 0.08)
                     : spd < 0.8 ? 0.25 : 0.5; // standing still: GPS noise, not movement
+            boolean standing = spd < 0.8;
             if (Math.abs(diff) > reset) along = m.along;
+            else if (standing && Math.abs(diff) < STILL) along = prev; // jitter while waiting: hold
             else along = pred + k * diff;
             // Riding forward, the distance to the next turn only counts down: a small step back is
             // GPS noise. A real turn-around shows up as "backwards" or as a jump beyond RESET.
-            if (!backwards && along < prev && prev - along < 10) along = prev;
+            // (Not while standing: there the hold above handles noise, and a one-way rule would
+            // let every forward wobble through and creep the position past a junction.)
+            if (!backwards && !standing && along < prev && prev - along < 10) along = prev;
         }
         along = Math.max(0, Math.min(r.totalDist, along));
         if (nowNs > 0) lastNs = nowNs; // 0: the same fix processed again, no time has passed
