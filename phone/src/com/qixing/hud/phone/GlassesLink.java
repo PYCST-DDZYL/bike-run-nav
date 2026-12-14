@@ -37,7 +37,10 @@ final class GlassesLink {
     /**
      * One connected pair of glasses. Writes happen on the client's own sender thread, never on the
      * caller's: a stalled socket (weak Wi-Fi, half-dead Bluetooth) must not freeze navigation.
-     * Only the newest state is kept; routes and voice clips queue in order.
+     * Only the newest state is kept; routes queue in order. Voice goes last, in small pieces, at
+     * most WINDOW pieces not yet confirmed by the glasses: a Bluetooth socket takes any amount at
+     * once and sends it at its own pace (a few KB a second on some links), so without this a voice
+     * clip would hold every position update behind it for a minute.
      */
     final class Client {
         final Closeable sock;
@@ -46,6 +49,10 @@ final class GlassesLink {
         private final Object lock = new Object();
         private final java.util.ArrayDeque<byte[]> queue = new java.util.ArrayDeque<>();
         private byte[] latestState;
+        private final java.util.ArrayDeque<byte[]> audio = new java.util.ArrayDeque<>();
+        private int audioId = -1, inFlight;
+        /** The newest voice clip the glasses have whole. */
+        volatile int doneId = -1;
         private volatile boolean closed;
         private volatile long writingSince; // 0 when idle
 
@@ -80,6 +87,31 @@ final class GlassesLink {
             }
         }
 
+        void setAudio(int id, java.util.List<byte[]> chunks) {
+            synchronized (lock) {
+                audio.clear(); // a newer prompt replaces one still on its way
+                audio.addAll(chunks);
+                audioId = id;
+                inFlight = 0;
+                lock.notifyAll();
+            }
+        }
+
+        void cancelAudio(int id) {
+            synchronized (lock) {
+                if (audioId == id) audio.clear();
+            }
+            enqueue(bytes("{\"type\":\"saycancel\",\"id\":" + id + "}"));
+        }
+
+        void onAck(int id, int k, int n) {
+            synchronized (lock) {
+                if (id == audioId && inFlight > 0) inFlight--;
+                if (k == n - 1 && id > doneId) doneId = id;
+                lock.notifyAll();
+            }
+        }
+
         /** True if a single write has been stuck long enough that the link is effectively dead. */
         boolean stalled() {
             long w = writingSince;
@@ -91,19 +123,28 @@ final class GlassesLink {
                 while (!closed) {
                     byte[] b;
                     synchronized (lock) {
-                        while (!closed && queue.isEmpty() && latestState == null) lock.wait(2000);
+                        while (!closed && queue.isEmpty() && latestState == null
+                                && (audio.isEmpty() || inFlight >= WINDOW)) lock.wait(2000);
                         if (closed) break;
                         if (!queue.isEmpty()) {
                             b = queue.pollFirst();
-                        } else {
+                        } else if (latestState != null) {
                             b = latestState;
                             latestState = null;
+                        } else if (!audio.isEmpty() && inFlight < WINDOW) {
+                            b = audio.pollFirst();
+                            inFlight++;
+                        } else {
+                            continue;
                         }
                     }
-                    writingSince = System.currentTimeMillis();
+                    long t0 = System.currentTimeMillis();
+                    writingSince = t0;
                     out.write(b);
                     out.flush();
                     writingSince = 0;
+                    long ms = System.currentTimeMillis() - t0;
+                    if (b.length > 4000 || ms > 500) Log.i(TAG, "tx " + kind + " " + b.length + " B in " + ms + " ms");
                 }
             } catch (Exception ignored) {
             }
@@ -122,6 +163,11 @@ final class GlassesLink {
             if (clients.remove(this)) Log.i(TAG, "glasses disconnected (" + kind + ")");
         }
     }
+
+    /** Voice pieces sent but not yet confirmed by the glasses, per link. */
+    static final int WINDOW = 2;
+    /** Raw bytes of voice per piece (about 0.4 s of speech). */
+    static final int CHUNK = 1600;
 
     final CopyOnWriteArrayList<Client> clients = new CopyOnWriteArrayList<>();
     private volatile boolean running;
@@ -172,6 +218,34 @@ final class GlassesLink {
         for (Client c : clients) c.enqueue(b);
     }
 
+    /** A voice clip (IMA ADPCM) to every pair of glasses, in pieces the glasses confirm one by one. */
+    void sendAudio(int id, int rate, byte[] adpcm) {
+        java.util.List<byte[]> chunks = chunks(id, rate, adpcm);
+        for (Client c : clients) c.setAudio(id, chunks);
+    }
+
+    static java.util.List<byte[]> chunks(int id, int rate, byte[] adpcm) {
+        java.util.List<byte[]> out = new java.util.ArrayList<>();
+        int n = Math.max(1, (adpcm.length + CHUNK - 1) / CHUNK);
+        for (int k = 0; k < n; k++) {
+            int from = k * CHUNK, to = Math.min(adpcm.length, from + CHUNK);
+            String d = java.util.Base64.getEncoder().encodeToString(java.util.Arrays.copyOfRange(adpcm, from, to));
+            out.add(bytes("{\"type\":\"sayc\",\"id\":" + id + ",\"k\":" + k + ",\"n\":" + n
+                    + ",\"rate\":" + rate + ",\"d\":\"" + d + "\"}"));
+        }
+        return out;
+    }
+
+    /** True once some pair of glasses has received the whole clip. */
+    boolean delivered(int id) {
+        for (Client c : clients) if (c.doneId >= id) return true;
+        return false;
+    }
+
+    void cancelAudio(int id) {
+        for (Client c : clients) c.cancelAudio(id);
+    }
+
     private static byte[] bytes(String line) {
         return (line + "\n").getBytes(StandardCharsets.UTF_8);
     }
@@ -203,7 +277,7 @@ final class GlassesLink {
                     for (int i = 0; i < n; i++) {
                         char ch = (char) (sink[i] & 0xFF);
                         if (ch == '\n') {
-                            if (!skip) onLine(line.toString());
+                            if (!skip) onLine(c, line.toString());
                             line.setLength(0);
                             skip = false;
                         } else if (!skip) {
@@ -225,13 +299,31 @@ final class GlassesLink {
     /** Called with "ride" or "run" when the glasses pick a mode. */
     volatile java.util.function.Consumer<String> onSport;
 
-    private void onLine(String l) {
-        // {"type":"sport","v":"run"}: plain string checks, the line is untrusted and tiny.
+    private void onLine(Client c, String l) {
+        // Plain string checks: the line is untrusted and tiny.
+        if (l.contains("\"type\":\"ack\"")) {
+            // {"type":"ack","id":12,"k":3,"n":5}: one voice piece arrived.
+            int id = intField(l, "id"), k = intField(l, "k"), n = intField(l, "n");
+            if (id >= 0 && k >= 0 && n > 0) c.onAck(id, k, n);
+            return;
+        }
+        // {"type":"sport","v":"run"}
         if (!l.contains("\"type\":\"sport\"")) return;
         java.util.function.Consumer<String> cb = onSport;
         if (cb == null) return;
         if (l.contains("\"v\":\"run\"")) cb.accept("run");
         else if (l.contains("\"v\":\"ride\"")) cb.accept("ride");
+    }
+
+    /** The non-negative integer after "name": in a short JSON line, or -1. */
+    static int intField(String l, String name) {
+        int i = l.indexOf("\"" + name + "\":");
+        if (i < 0) return -1;
+        i += name.length() + 3;
+        long v = 0;
+        int start = i;
+        while (i < l.length() && Character.isDigit(l.charAt(i)) && i - start < 9) v = v * 10 + (l.charAt(i++) - '0');
+        return i == start ? -1 : (int) v;
     }
 
     private void tcpLoop() {

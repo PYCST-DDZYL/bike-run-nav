@@ -217,7 +217,20 @@ public class HudService extends Service {
                 buf.reset();
                 if (line.length() > 65536) buf = new java.io.ByteArrayOutputStream(4096); // release big buffer
                 if (line.startsWith("{\"type\":\"say\"")) {
-                    voice.play(line); // voice clips are not HUD state
+                    voice.play(line); // voice clips are not HUD state (older phones)
+                    continue;
+                }
+                if (line.startsWith("{\"type\":\"sayc\"")) {
+                    onVoicePiece(c, line);
+                    continue;
+                }
+                if (line.startsWith("{\"type\":\"saycancel\"")) {
+                    try {
+                        int id = new org.json.JSONObject(line).optInt("id", -1);
+                        if (clipId == id) clipParts = null;
+                        voice.cancel(id);
+                    } catch (Exception ignored) {
+                    }
                     continue;
                 }
                 String type = session.apply(line);
@@ -235,9 +248,54 @@ public class HudService extends Service {
                 // Lost mid-ride: warn with a sound (the voice prompts came from the phone, so
                 // without a sound a rider may not notice for a long time).
                 if (session.nav && !session.arr && session.stateAt > 0) lostAt = SystemClock.elapsedRealtime();
+                Log.i(TAG, "link down: nav=" + session.nav + " arr=" + session.arr + " stateAge="
+                        + (System.currentTimeMillis() - session.stateAt) + "ms current=" + (st == session));
             }
             active.compareAndSet(c, null);
             notifyUpdate(null);
+        }
+    }
+
+    // The voice clip being received (reader thread only).
+    private int clipId = -1;
+    private byte[][] clipParts;
+    private int clipHave;
+
+    /** One piece of a voice clip: confirm it, and play the clip once it is whole. */
+    private void onVoicePiece(Conn c, String line) {
+        try {
+            org.json.JSONObject j = new org.json.JSONObject(line);
+            int id = j.optInt("id", -1), k = j.optInt("k", -1), n = j.optInt("n", 0), rate = j.optInt("rate", 8000);
+            if (id < 0 || n <= 0 || n > 400 || k < 0 || k >= n) return;
+            if (id != clipId || clipParts == null || clipParts.length != n) {
+                if (id < clipId) return; // an older clip, already replaced
+                clipId = id;
+                clipParts = new byte[n][];
+                clipHave = 0;
+            }
+            if (clipParts[k] == null) {
+                clipParts[k] = android.util.Base64.decode(j.optString("d", ""), android.util.Base64.DEFAULT);
+                clipHave++;
+            }
+            String ack = "{\"type\":\"ack\",\"id\":" + id + ",\"k\":" + k + ",\"n\":" + n + "}\n";
+            synchronized (c) {
+                c.out.write(ack.getBytes(StandardCharsets.UTF_8));
+                c.out.flush();
+            }
+            if (clipHave == n) {
+                java.io.ByteArrayOutputStream all = new java.io.ByteArrayOutputStream();
+                for (byte[] p : clipParts) all.write(p);
+                clipParts = null;
+                short[] smp = com.qixing.hud.common.Adpcm.decode(all.toByteArray());
+                byte[] pcm = new byte[smp.length * 2];
+                for (int i = 0; i < smp.length; i++) {
+                    pcm[2 * i] = (byte) smp[i];
+                    pcm[2 * i + 1] = (byte) (smp[i] >> 8);
+                }
+                voice.playClip(id, pcm, rate);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "voice piece: " + e);
         }
     }
 

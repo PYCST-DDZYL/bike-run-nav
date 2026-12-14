@@ -137,6 +137,9 @@ public class NavService extends Service {
     static final long WEAK_MS = 6000;
     static final double WEAK_ACC = 20;
 
+    /** The "navigation started" sentence, until it is said (nav thread). */
+    private String startSay;
+
     /** Router.RIDE or Router.RUN: picked on the phone or on the glasses; remembered. */
     volatile String sport = Router.RIDE;
 
@@ -339,11 +342,19 @@ public class NavService extends Service {
             String sport = r.run() ? "跑步" : "";
             String startEn = sim ? "Simulated " + (r.run() ? "running " : "") + "navigation started. "
                     : r.run() ? "Running navigation started. " : "Navigation started. ";
-            speak(L.en
+            // Said with the first turn prompt when one is due at once: a separate prompt right
+            // after would cut this one off. Said on its own if no fix comes within 2.5 s.
+            startSay = (L.en
                     ? startEn + sayDist(r.totalDist)
                     + ", about " + mins + (mins == 1 ? " minute." : " minutes.") + Router.spokenWarning(r)
                     : "开始" + (sim ? "模拟" : "") + sport + "导航，全程" + Geo.fmtDist(r.totalDist) + "，大约" + mins + "分钟"
                     + Router.spokenWarning(r));
+            h.postDelayed(() -> {
+                if (startSay != null && navigating && route == r) {
+                    speak(startSay);
+                    startSay = null;
+                }
+            }, 2500);
             updateNotif(L.t("导航中：", "Navigating: ") + r.destName, L.t("全程 ", "Total ") + Geo.fmtDist(r.totalDist));
             if (sim) {
                 simAlong = 0;
@@ -665,6 +676,10 @@ public class NavService extends Service {
         // Voice prompts (see Prompts).
         if ((fresh || coast) && next != null && !arrived) {
             String text = prompts.next(r, nextIdx, mdist, spd, ageSec(loc));
+            if (startSay != null) {
+                text = text == null ? startSay : startSay + L.t("。", " ") + text;
+                startSay = null;
+            }
             if (text != null) speak(text);
         }
 
@@ -753,6 +768,7 @@ public class NavService extends Service {
 
     private void stopNavNow() {
         setSteps(false);
+        startSay = null;
         // A preview may run while an unfinished real ride is saved for later.
         if (navigating && !simulating) clearResume();
         navigating = false;
@@ -1103,15 +1119,27 @@ public class NavService extends Service {
      * Speaks on the glasses' speaker when they are connected and that option is on (the phone is
      * usually in a pocket while riding); otherwise on the phone, briefly ducking any music.
      */
+    /** Text of each clip being made for the glasses, by file. */
+    private final java.util.Map<String, String> clipText = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.atomic.AtomicInteger audioSeq = new java.util.concurrent.atomic.AtomicInteger();
+    private volatile int latestClip;
+    /** After a clip did not reach the glasses in time, prompts play on the phone until then. */
+    private volatile long glassesSlowUntil;
+    /** A prompt must be on the glasses this soon after it is ready, or the phone says it. */
+    static final long CLIP_DEADLINE_MS = 2500;
+    static final long SLOW_BACKOFF_MS = 60000;
+
     private void speak(String s) {
         Log.i(TAG, "say: " + s);
         if (!voiceOn || !ttsReady) return;
         try {
-            if (voiceOnGlasses && !link.clients.isEmpty()) {
+            if (voiceOnGlasses && !link.clients.isEmpty() && SystemClock.elapsedRealtime() >= glassesSlowUntil) {
                 java.io.File f = new java.io.File(getCacheDir(), "say" + (clipSeq++ % 4) + ".wav");
                 Bundle p = new Bundle();
+                clipText.put(f.getAbsolutePath(), s);
                 int r = tts.synthesizeToFile(s, p, f, "g:" + f.getAbsolutePath());
                 if (r == TextToSpeech.SUCCESS) return;
+                clipText.remove(f.getAbsolutePath());
             }
             tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "q" + SystemClock.elapsedRealtime());
         } catch (Exception e) {
@@ -1144,6 +1172,11 @@ public class NavService extends Service {
                 @Override
                 public void onError(String id) {
                     if (id != null && id.startsWith("q")) releaseFocus();
+                    if (id != null && id.startsWith("g:")) {
+                        // The clip for the glasses could not be made: say it on the phone.
+                        String text = clipText.remove(id.substring(2));
+                        if (text != null) speakOnPhone(text);
+                    }
                 }
             };
 
@@ -1155,19 +1188,54 @@ public class NavService extends Service {
     }
 
     /** Sends a synthesized prompt to the glasses as 16-bit mono PCM (downsampled to keep it small). */
+    /**
+     * Sends a synthesized prompt to the glasses, small (4-bit, 8 kHz) and in confirmed pieces. If
+     * the glasses do not have all of it within CLIP_DEADLINE_MS, the phone says it instead (a
+     * prompt that arrives after the turn is worse than one from the phone's speaker), and keeps
+     * the voice on the phone for a minute before trying the glasses again.
+     */
     private void sendClip(java.io.File f) {
+        String text = clipText.remove(f.getAbsolutePath());
         try {
             byte[] wav = java.nio.file.Files.readAllBytes(f.toPath());
             Wav.Pcm pcm = Wav.parse(wav);
-            if (pcm == null) return;
-            pcm = Wav.shrink(pcm, 12000);
-            String b64 = android.util.Base64.encodeToString(pcm.data, android.util.Base64.NO_WRAP);
-            link.sendOnce("{\"type\":\"say\",\"rate\":" + pcm.rate + ",\"pcm\":\"" + b64 + "\"}");
+            if (pcm == null) {
+                if (text != null) speakOnPhone(text);
+                return;
+            }
+            short[] smp = new short[pcm.data.length / 2];
+            for (int i = 0; i < smp.length; i++) smp[i] = (short) ((pcm.data[2 * i] & 0xFF) | (pcm.data[2 * i + 1] << 8));
+            smp = com.qixing.hud.common.Adpcm.resample(smp, pcm.rate, CLIP_RATE);
+            byte[] adpcm = com.qixing.hud.common.Adpcm.encode(smp);
+            final int id = audioSeq.incrementAndGet();
+            latestClip = id;
+            link.sendAudio(id, CLIP_RATE, adpcm);
+            Log.i(TAG, "clip " + id + ": " + adpcm.length + " B");
+            final String say = text;
+            h.postDelayed(() -> {
+                if (link.delivered(id)) return;
+                link.cancelAudio(id);
+                if (id != latestClip || say == null) return; // replaced by a newer prompt
+                Log.i(TAG, "clip " + id + " late: phone speaks");
+                glassesSlowUntil = SystemClock.elapsedRealtime() + SLOW_BACKOFF_MS;
+                speakOnPhone(say);
+            }, CLIP_DEADLINE_MS);
         } catch (Throwable t) {
             Log.w(TAG, "clip: " + t);
+            if (text != null) speakOnPhone(text);
         } finally {
             //noinspection ResultOfMethodCallIgnored
             f.delete();
+        }
+    }
+
+    static final int CLIP_RATE = 8000;
+
+    private void speakOnPhone(String s) {
+        try {
+            tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "q" + SystemClock.elapsedRealtime());
+        } catch (Exception e) {
+            Log.w(TAG, "speak: " + e);
         }
     }
 

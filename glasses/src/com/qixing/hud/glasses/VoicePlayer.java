@@ -35,6 +35,29 @@ final class VoicePlayer {
         });
     }
 
+    /** The clip playing or about to play (from the phone, by id). */
+    private volatile int clipId = -1;
+
+    /** A whole voice clip (16-bit mono PCM) from the phone. Newest wins, like play(). */
+    void playClip(int id, byte[] pcm, int rate) {
+        final int g = gen.incrementAndGet();
+        clipId = id;
+        ex.execute(() -> {
+            if (g != gen.get()) return;
+            try {
+                playPcm(g, pcm, rate);
+            } catch (Throwable e) {
+                Log.w(TAG, "clip: " + e);
+                stop();
+            }
+        });
+    }
+
+    /** The phone is saying this one itself (it came too late): do not play it here too. */
+    void cancel(int id) {
+        if (clipId == id) gen.incrementAndGet();
+    }
+
     /**
      * A warning sound made here, for when there is no phone to send a voice prompt: falling
      * tones (link lost, played twice) or rising ones (link back).
