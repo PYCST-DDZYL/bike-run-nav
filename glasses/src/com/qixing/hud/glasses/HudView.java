@@ -2,6 +2,7 @@ package com.qixing.hud.glasses;
 
 import android.content.Context;
 import android.graphics.Canvas;
+import android.os.SystemClock;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Paint;
@@ -111,6 +112,7 @@ final class HudView extends View {
                 // without sending anything cannot keep an old turn up for ever.
                 boolean holding = !s.connected && s.nav && !s.arr && s.stateAt > 0
                         && System.currentTimeMillis() - s.stateAt < HOLD_MS;
+                if (!(s.nav && !s.arr && !s.sim)) svc.wantHead(false); // sensor off outside a ride
                 if (holding) drawNav(c, s);
                 else if (!s.connected) drawWaiting(c, svc.localIp);
                 else if (s.nav && s.arr) drawArrived(c, s);
@@ -206,6 +208,21 @@ final class HudView extends View {
     static final long HOLD_MS = 30000;
 
     private void drawNav(Canvas c, HudState s) {
+        // Which way the head faces, relative to the map's up (the way the route goes). Not in a
+        // simulation: the glasses do not move then, so there is nothing to show.
+        meAngle = 0;
+        HudService svc = HudService.I;
+        if (svc != null) {
+            boolean want = s.nav && !s.arr && !s.sim;
+            svc.wantHead(want);
+            if (want) {
+                svc.head.onCourse(s.brg, s.spd, s.connected && s.gps, SystemClock.elapsedRealtime());
+                meAngle = svc.head.arrow(s.brg);
+                svc.headState(svc.head.ready());
+                if (svc.head.ready()) moving = true; // follow the head smoothly, standing too
+            }
+        }
+        if (SystemClock.elapsedRealtime() < testUntil) meAngle = testAngle;
         // The map is the screen; everything else is small and sits on top of it.
         drawMap(c, s, new RectF(0, 0, 480, 640));
 
@@ -351,6 +368,11 @@ final class HudView extends View {
     // Everything is a handful of vector strokes per frame; no tiles, no bitmaps, no extra memory.
 
     private static final float ME_GX = 240, ME_GY = 540;
+    /** Head direction for the position arrow, degrees from the map's up (negative: left). */
+    private double meAngle;
+    /** Test hook (HudActivity): a fixed arrow angle until testUntil. */
+    static volatile double testAngle;
+    static volatile long testUntil;
     /** Route ahead (a road-like band), dimmer than the turn arrow so the arrow stands out. */
     private static final int RT = Color.rgb(0, 150, 50);
     private static final float ROAD_W = 26;
@@ -483,11 +505,25 @@ final class HudView extends View {
         }
         c.restore();
 
-        // Me: drawn flat on the screen where the tilted ground puts my position.
+        // Me: drawn flat on the screen where the tilted ground puts my position, pointing where
+        // the head faces. The direction is taken on the ground and then through the same tilt as
+        // the roads, so looking down a side street lays the arrow along that street on the map.
         pt[0] = ME_GX;
         pt[1] = ME_GY;
         persp.mapPoints(pt);
-        drawMe(c, pt[0], pt[1], G);
+        float mx = pt[0], my = pt[1];
+        float screenDeg = 0;
+        if (meAngle != 0) {
+            double a = Math.toRadians(meAngle);
+            pt[0] = (float) (ME_GX + 80 * Math.sin(a));
+            pt[1] = (float) (ME_GY - 80 * Math.cos(a));
+            persp.mapPoints(pt);
+            screenDeg = (float) Math.toDegrees(Math.atan2(pt[0] - mx, my - pt[1]));
+        }
+        c.save();
+        c.rotate(screenDeg, mx, my);
+        drawMe(c, mx, my, G);
+        c.restore();
         c.restore();
     }
 

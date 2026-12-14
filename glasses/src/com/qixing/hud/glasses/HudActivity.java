@@ -27,6 +27,21 @@ public class HudActivity extends Activity implements HudService.Listener {
                 | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
         setContentView(view);
         startForegroundService(new Intent(this, HudService.class));
+        headTest(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent it) {
+        super.onNewIntent(it);
+        headTest(it);
+    }
+
+    /** adb test hook: --ei head_test DEG shows the position arrow turned DEG (negative: left) for 20 s. */
+    private void headTest(Intent it) {
+        if (it == null || !it.hasExtra("head_test")) return;
+        HudView.testAngle = it.getIntExtra("head_test", 0);
+        HudView.testUntil = android.os.SystemClock.elapsedRealtime() + 20000;
+        if (view != null) view.invalidate();
     }
 
     @Override

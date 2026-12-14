@@ -95,6 +95,68 @@ public class HudService extends Service {
     private final Semaphore httpSlots = new Semaphore(4);
     private final Map<String, Long> beacons = new ConcurrentHashMap<>();
     private final Handler main = new Handler(Looper.getMainLooper());
+
+    // ------------------------------------------------------------------ head direction
+    //
+    // Which way the wearer looks, for the position arrow. The glasses have a gyroscope and no
+    // compass; HeadTracker ties the gyroscope to the direction of travel the phone reports. The
+    // sensor runs only during a ride (main thread: the view reads the tracker while drawing).
+
+    final com.qixing.hud.common.HeadTracker head = new com.qixing.hud.common.HeadTracker();
+    private android.hardware.SensorManager sensors;
+    private boolean headOn, headWasReady;
+    private long headLogAt;
+    private final float[] rot = new float[9];
+    private final android.hardware.SensorEventListener headListener = new android.hardware.SensorEventListener() {
+        @Override
+        public void onSensorChanged(android.hardware.SensorEvent e) {
+            try {
+                android.hardware.SensorManager.getRotationMatrixFromVector(rot, e.values);
+                double y = com.qixing.hud.common.HeadTracker.yawFromMatrix(rot);
+                long now = SystemClock.elapsedRealtime();
+                if (!Double.isNaN(y)) head.onYaw(y, now);
+                if (now - headLogAt > 10000) {
+                    headLogAt = now;
+                    Log.i(TAG, "head: gyro yaw " + (Double.isNaN(y) ? "none (looking straight up/down)" : Math.round(y))
+                            + " known=" + head.ready() + (head.ready() ? " heading=" + Math.round(head.head()) : ""));
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "head: " + t);
+            }
+        }
+
+        @Override
+        public void onAccuracyChanged(android.hardware.Sensor s, int a) {
+        }
+    };
+
+    /** Called by the view on the main thread: the head sensor on during a ride, off otherwise. */
+    void wantHead(boolean on) {
+        if (on == headOn) return;
+        headOn = on;
+        try {
+            if (sensors == null) sensors = (android.hardware.SensorManager) getSystemService(SENSOR_SERVICE);
+            if (on) {
+                android.hardware.Sensor g = sensors.getDefaultSensor(android.hardware.Sensor.TYPE_GAME_ROTATION_VECTOR);
+                head.reset(); // a new registration may start from a new zero
+                headWasReady = false;
+                boolean ok = g != null && sensors.registerListener(headListener, g, 40000);
+                Log.i(TAG, "head sensor on: " + ok);
+            } else {
+                sensors.unregisterListener(headListener);
+                Log.i(TAG, "head sensor off");
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "head sensor: " + t);
+        }
+    }
+
+    /** Logs when the head direction becomes known or is lost (for checking a ride afterwards). */
+    void headState(boolean ready) {
+        if (ready == headWasReady) return;
+        headWasReady = ready;
+        Log.i(TAG, "head direction " + (ready ? "known" : "not known") + " head=" + Math.round(head.head()));
+    }
     private volatile ServerSocket httpServer;
     private WifiManager.MulticastLock mlock;
     private PowerManager pm;
@@ -145,6 +207,7 @@ public class HudService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        wantHead(false);
         Conn c = active.get();
         if (c != null) c.close();
         ServerSocket server = httpServer;
