@@ -35,7 +35,7 @@ build_app() {
     local dir="$stage/$app"
     mkdir -p "$dir/classes" "$dir/dex"
     local args=(link -o "$dir/base.apk" -I "$jar" --manifest "$root/$app/AndroidManifest.xml" \
-        --min-sdk-version 28 --target-sdk-version "$target" --version-code 13 --version-name 1.9.3)
+        --min-sdk-version 28 --target-sdk-version "$target" --version-code 14 --version-name 1.9.4)
     if [[ -n "$assets" ]]; then args+=(-A "$assets"); fi
     "$bt/aapt2" "${args[@]}"
     mapfile -t app_sources < <(find "$root/common/src" "$root/$app/src" -name '*.java')

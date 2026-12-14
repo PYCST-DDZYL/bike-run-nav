@@ -3,8 +3,10 @@ package com.qixing.hud.glasses;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.PathMeasure;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.view.View;
@@ -243,97 +245,244 @@ final class HudView extends View {
         c.drawText(t, 466 - txt.measureText(t), 30, txt);
     }
 
+    // ------------------------------------------------------------------ map
+    //
+    // The map is drawn on a flat "ground" in top-down pixels (me at ME_GX/ME_GY, heading up), then
+    // tilted with one perspective matrix, like the 3D view of a car or bike navigator: roads get
+    // narrower and closer together towards the horizon, so it reads as the road in front of you.
+    // Everything is a handful of vector strokes per frame; no tiles, no bitmaps, no extra memory.
+
+    private static final float ME_GX = 240, ME_GY = 540;
+    /** Route ahead (a road-like band), dimmer than the turn arrow so the arrow stands out. */
+    private static final int RT = Color.rgb(0, 150, 50);
+    private static final float ROAD_W = 26;
+    private final Matrix persp = new Matrix();
+    private final float[] pt = new float[2];
+    private final double[] ll = new double[2];
+    private final Path ahead = new Path(), arrow = new Path(), chev = new Path();
+    private final PathMeasure pm = new PathMeasure();
+    private final float[] pos = new float[2], tan = new float[2];
+    private double gcb, gsb, gmpp, glat, glon;
+
+    {
+        // Ground rectangle -> trapezoid. Far edge (1100 px ahead of me) sits just under the
+        // top card; the near edge is wider than the screen. Points behind the vanishing line
+        // (ground y > ~980) would flip, so nothing is drawn further than 880 behind (see below).
+        persp.setPolyToPoly(new float[]{0, -560, 480, -560, 480, 640, 0, 640}, 0,
+                new float[]{150, 150, 330, 150, 640, 700, -160, 700}, 0, 4);
+    }
+
+    private void ground(double la, double lo, float[] out) {
+        Geo.toXY(glat, glon, la, lo, xy);
+        out[0] = (float) (ME_GX + (xy[0] * gcb - xy[1] * gsb) / gmpp);
+        out[1] = (float) (ME_GY - (xy[0] * gsb + xy[1] * gcb) / gmpp);
+    }
+
     private void drawMap(Canvas c, HudState s, RectF area) {
         int n = s.rlat.length;
         if (n < 2) return;
         boolean fresh = s.srid == s.rid; // a new route can arrive a moment before the matching state
         c.save();
         c.clipRect(area);
-        float cx = area.centerX(), cy = area.top + area.height() * 0.74f;
-        // Zoom in as the turn gets close, so the junction fills the view when it matters.
-        double mpp = zoomIn ? 0.45 : s.mdist < 150 ? 0.45 : s.mdist < 300 ? 0.8 : 1.6; // metres per pixel
+        // A fixed scale (about 400 m to the horizon): the junction then comes towards me at
+        // exactly my riding speed, which is what makes the picture feel like the road ahead.
+        // A scale that followed the distance would hold the junction still until the last metres.
+        gmpp = zoomIn ? 0.25 : 0.4;
         double b = Math.toRadians(s.brg);
-        double cb = Math.cos(b), sb = Math.sin(b);
-        double maxR = Math.max(area.width(), area.height()) * mpp * 1.3;
-
-        // Only the next junction is drawn, and only once it is close: its other roads as thin dim
-        // stubs, so a crossroads reads as a crossroads and the bright branch is the one to take.
-        // Every other junction stays off the screen.
-        boolean nearTurn = fresh && s.mdist < 200;
-        if (nearTurn) {
-            stroke.setColor(GD);
-            stroke.setStrokeWidth(4);
-            double stub = 80 * mpp; // about 80 px on screen
-            for (int i = 0; i < s.xlat.length; i++) {
-                if (Geo.dist(s.mlat, s.mlon, s.xlat[i], s.xlon[i]) > 25) continue;
-                Geo.toXY(s.lat, s.lon, s.xlat[i], s.xlon[i], xy);
-                double br = Math.toRadians(s.xbrg[i]);
-                double ex = xy[0] + stub * Math.sin(br), ey = xy[1] + stub * Math.cos(br);
-                c.drawLine((float) (cx + (xy[0] * cb - xy[1] * sb) / mpp), (float) (cy - (xy[0] * sb + xy[1] * cb) / mpp),
-                        (float) (cx + (ex * cb - ey * sb) / mpp), (float) (cy - (ex * sb + ey * cb) / mpp), stroke);
-            }
-        }
-
-        // The route: dim behind me; ahead only up to a short way past the next turn, so the line
-        // shows which branch to take without the rest of the ride cluttering the view.
+        gcb = Math.cos(b);
+        gsb = Math.sin(b);
+        glat = s.lat;
+        glon = s.lon;
         int split = fresh ? Math.max(0, Math.min(n - 1, s.seg + 1)) : 0;
-        int end = n;
-        if (fresh) {
-            double d = Geo.dist(s.lat, s.lon, s.rlat[split], s.rlon[split]);
-            double limit = s.mdist + 70 * mpp + 20;
-            for (int i = split + 1; i < n; i++) {
-                if (d > limit) {
-                    end = i;
-                    break;
-                }
-                d += Geo.dist(s.rlat[i - 1], s.rlon[i - 1], s.rlat[i], s.rlon[i]);
+        boolean turn = fresh && s.mdist < 450 && s.man != null
+                && !"straight".equals(s.man) && !"arrive".equals(s.man);
+
+        c.save();
+        c.concat(persp);
+        stroke.setStrokeCap(Paint.Cap.ROUND);
+
+        // 1. The next junction's other roads: dim road bands from one centre point, so a
+        //    crossroads looks like a crossroads. Only this junction; nothing else on the map.
+        if (turn && s.mdist < 250) drawJunction(c, s, split);
+
+        // 2. Where I came from: a short dim band (the last 50 m). Only a short stretch: ground
+        //    far behind me lies past the tilt's vanishing line and would be drawn mirrored.
+        if (fresh && split > 0) {
+            int first = split - 1;
+            while (first > 0 && split - first < 40
+                    && Geo.dist(s.lat, s.lon, s.rlat[first - 1], s.rlon[first - 1]) < 50) first--;
+            path.reset();
+            boolean started = false;
+            for (int i = first; i < split; i++) {
+                if (Geo.dist(s.lat, s.lon, s.rlat[i], s.rlon[i]) > 60) continue;
+                ground(s.rlat[i], s.rlon[i], pt);
+                if (!started) path.moveTo(pt[0], pt[1]); else path.lineTo(pt[0], pt[1]);
+                started = true;
+            }
+            if (started) {
+                path.lineTo(ME_GX, ME_GY);
+                stroke.setColor(GDD);
+                stroke.setStrokeWidth(ROAD_W);
+                c.drawPath(path, stroke);
             }
         }
-        drawPolyline(c, s, Math.max(0, split - 40), split, s.lat, s.lon, cx, cy, mpp, cb, sb, maxR, GDD, 6, -1, cx, cy);
-        drawPolyline(c, s, split, end, s.lat, s.lon, cx, cy, mpp, cb, sb, maxR, G, 8, 1, cx, cy);
 
-        // The next turn: one small dot.
-        if (fresh && s.mdist < 1500) {
-            Geo.toXY(s.lat, s.lon, s.mlat, s.mlon, xy);
-            fill.setColor(G);
-            c.drawCircle((float) (cx + (xy[0] * cb - xy[1] * sb) / mpp), (float) (cy - (xy[0] * sb + xy[1] * cb) / mpp), 7, fill);
+        // 3. The road ahead: a band up to a little past the next turn, with chevrons showing
+        //    the direction of travel (the way Google Maps / Amap mark a route).
+        double limit = fresh ? s.mdist + Math.max(60, 200 * gmpp) : 1500;
+        if (routeAhead(s, split, 0, limit, ahead)) {
+            stroke.setColor(RT);
+            stroke.setStrokeWidth(ROAD_W);
+            c.drawPath(ahead, stroke);
+            drawChevrons(c, ahead, turn ? (float) ((s.mdist - 40) / gmpp) : Float.MAX_VALUE,
+                    turn ? (float) ((s.mdist + 30) / gmpp) : -1);
         }
 
-        drawMe(c, cx, cy, G);
+        // 4. The turn itself: a bright arrow laid on the road through the junction.
+        if (turn && routeAhead(s, split, Math.max(0, s.mdist - 32), s.mdist + 24, arrow)) {
+            stroke.setStrokeCap(Paint.Cap.BUTT);
+            stroke.setColor(Color.BLACK);
+            stroke.setStrokeWidth(24);
+            c.drawPath(arrow, stroke);
+            pm.setPath(arrow, false);
+            float len = pm.getLength();
+            if (len > 1) {
+                pm.getPosTan(len, pos, tan);
+                arrowHead(c, pos[0], pos[1], tan[0], tan[1], 26, Color.BLACK);
+                stroke.setColor(G);
+                stroke.setStrokeWidth(13);
+                c.drawPath(arrow, stroke);
+                arrowHead(c, pos[0], pos[1], tan[0], tan[1], 19, G);
+            }
+            stroke.setStrokeCap(Paint.Cap.ROUND);
+        }
 
+        // 5. Destination: a ring at the end of the route once it is on screen.
+        if (fresh && "arrive".equals(s.man) && s.mdist < 600) {
+            ground(s.rlat[n - 1], s.rlon[n - 1], pt);
+            stroke.setColor(G);
+            stroke.setStrokeWidth(8);
+            c.drawCircle(pt[0], pt[1], 22, stroke);
+            fill.setColor(G);
+            c.drawCircle(pt[0], pt[1], 9, fill);
+        }
+        c.restore();
+
+        // Me: drawn flat on the screen where the tilted ground puts my position.
+        pt[0] = ME_GX;
+        pt[1] = ME_GY;
+        persp.mapPoints(pt);
+        drawMe(c, pt[0], pt[1], G);
         c.restore();
     }
 
-    /** joinMe: 1 = start the line at my position, -1 = end it at my position, 0 = neither. */
-    private void drawPolyline(Canvas c, HudState s, int from, int to, double la0, double lo0, float cx, float cy,
-                              double mpp, double cb, double sb, double maxR, int color, float width,
-                              int joinMe, float mx, float my) {
-        path.reset();
+    /** Route ahead of me between d0 and d1 metres along the route, as a ground-pixel path. */
+    private boolean routeAhead(HudState s, int split, double d0, double d1, Path out) {
+        out.reset();
+        double pl = s.lat, po = s.lon, d = 0;
         boolean started = false;
-        if (joinMe == 1) {
-            path.moveTo(mx, my);
-            started = true;
-        }
-        for (int i = from; i < to; i++) {
-            Geo.toXY(la0, lo0, s.rlat[i], s.rlon[i], xy);
-            double r = Math.hypot(xy[0], xy[1]);
-            if (r > maxR * 3) {
-                started = false;
-                continue;
+        for (int i = split; i < s.rlat.length && d <= d1; i++) {
+            double nl = s.rlat[i], no = s.rlon[i];
+            double seg = Geo.dist(pl, po, nl, no);
+            if (seg > 0.01) {
+                if (d + seg >= d0) {
+                    double t0 = Math.max(0, (d0 - d) / seg), t1 = Math.min(1, (d1 - d) / seg);
+                    if (!started) {
+                        ground(pl + (nl - pl) * t0, po + (no - po) * t0, pt);
+                        out.moveTo(pt[0], pt[1]);
+                        started = true;
+                    }
+                    ground(pl + (nl - pl) * t1, po + (no - po) * t1, pt);
+                    if (pt[1] > 800) break; // looped back far behind me: past the tilt's vanishing line
+                    out.lineTo(pt[0], pt[1]);
+                }
+                d += seg;
             }
-            float px = (float) (cx + (xy[0] * cb - xy[1] * sb) / mpp);
-            float py = (float) (cy - (xy[0] * sb + xy[1] * cb) / mpp);
-            if (!started) {
-                path.moveTo(px, py);
-                started = true;
-            } else {
-                path.lineTo(px, py);
-            }
+            pl = nl;
+            po = no;
         }
-        if (joinMe == -1 && started) path.lineTo(mx, my);
-        stroke.setColor(color);
-        stroke.setStrokeWidth(width);
-        c.drawPath(path, stroke);
+        return started;
+    }
+
+    /** The point dist metres ahead along the route, into ll; false past the end. */
+    private boolean routePoint(HudState s, int split, double dist, double[] out) {
+        double pl = s.lat, po = s.lon, d = 0;
+        for (int i = split; i < s.rlat.length; i++) {
+            double nl = s.rlat[i], no = s.rlon[i];
+            double seg = Geo.dist(pl, po, nl, no);
+            if (seg > 0.01 && d + seg >= dist) {
+                double t = Math.max(0, (dist - d) / seg);
+                out[0] = pl + (nl - pl) * t;
+                out[1] = po + (no - po) * t;
+                return true;
+            }
+            d += seg;
+            pl = nl;
+            po = no;
+        }
+        return false;
+    }
+
+    private void drawJunction(Canvas c, HudState s, int split) {
+        if (!routePoint(s, split, Math.max(0, s.mdist - 15), ll)) return;
+        double inB = Geo.bearing(ll[0], ll[1], s.mlat, s.mlon);
+        if (!routePoint(s, split, s.mdist + 15, ll)) return;
+        double outB = Geo.bearing(s.mlat, s.mlon, ll[0], ll[1]);
+        ground(s.mlat, s.mlon, pt);
+        float jx = pt[0], jy = pt[1];
+        float len = (float) Math.min(260, 70 / gmpp);
+        stroke.setColor(GDD);
+        stroke.setStrokeWidth(ROAD_W);
+        double[] drawn = new double[8];
+        int nd = 0;
+        for (int i = 0; i < s.xlat.length && nd < drawn.length; i++) {
+            if (Geo.dist(s.mlat, s.mlon, s.xlat[i], s.xlon[i]) > 20) continue;
+            double br = s.xbrg[i];
+            // Skip the road I arrive on and the road I leave on (the route draws those), and
+            // twins of a road already drawn (dual carriageways, a junction split in two).
+            if (angDiff(br, inB + 180) < 35 || angDiff(br, outB) < 35) continue;
+            boolean twin = false;
+            for (int k = 0; k < nd; k++) if (angDiff(br, drawn[k]) < 30) twin = true;
+            if (twin) continue;
+            drawn[nd++] = br;
+            double rel = Math.toRadians(br) - Math.atan2(gsb, gcb);
+            c.drawLine(jx, jy, jx + (float) (len * Math.sin(rel)), jy - (float) (len * Math.cos(rel)), stroke);
+        }
+    }
+
+    private static double angDiff(double a, double b) {
+        double d = Math.abs(((a - b) % 360 + 360) % 360);
+        return d > 180 ? 360 - d : d;
+    }
+
+    /** Small chevrons cut into the route band every so often, skipping [skipFrom, skipTo]. */
+    private void drawChevrons(Canvas c, Path p, float skipFrom, float skipTo) {
+        pm.setPath(p, false);
+        float len = pm.getLength();
+        stroke.setColor(Color.BLACK);
+        stroke.setStrokeWidth(5);
+        stroke.setStrokeCap(Paint.Cap.ROUND);
+        for (float d = 70; d < len - 20; d += 90) {
+            if (d > skipFrom - 20 && d < skipTo + 20) continue;
+            pm.getPosTan(d, pos, tan);
+            float ux = tan[0], uy = tan[1], vx = -uy, vy = ux; // along, across
+            chev.reset();
+            chev.moveTo(pos[0] - ux * 5 + vx * 8, pos[1] - uy * 5 + vy * 8);
+            chev.lineTo(pos[0] + ux * 5, pos[1] + uy * 5);
+            chev.lineTo(pos[0] - ux * 5 - vx * 8, pos[1] - uy * 5 - vy * 8);
+            c.drawPath(chev, stroke);
+        }
+    }
+
+    private void arrowHead(Canvas c, float x, float y, float ux, float uy, float size, int color) {
+        float vx = -uy, vy = ux;
+        chev.reset();
+        chev.moveTo(x + ux * size * 1.1f, y + uy * size * 1.1f);
+        chev.lineTo(x + vx * size, y + vy * size);
+        chev.lineTo(x - vx * size, y - vy * size);
+        chev.close();
+        fill.setColor(color);
+        c.drawPath(chev, fill);
     }
 
     /** My position: an arrowhead pointing the way I ride (the map turns with me). */
