@@ -40,7 +40,7 @@ public class NavService extends Service {
     private HandlerThread th;
     private Handler h;
     private LocationManager lm;
-    private TextToSpeech tts;
+    private volatile TextToSpeech tts;
     private volatile boolean ttsReady;
     private PowerManager.WakeLock cpuLock;
     final GlassesLink link = new GlassesLink();
@@ -84,6 +84,10 @@ public class NavService extends Service {
     private long glassesLostAt;
     static final long GLASSES_LOST_MS = 5000;
     private int crossingTries;
+    /** After this many failed tries the rider is told the crossing warnings are missing. */
+    static final int CROSSING_WARN_TRY = 3;
+    /** Then one try a minute, for about an hour. */
+    static final int CROSSING_MAX_TRIES = 60;
     private String notifTitle;
     private long notifAt;
 
@@ -173,14 +177,8 @@ public class NavService extends Service {
         link.start();
         lm = (LocationManager) getSystemService(LOCATION_SERVICE);
         startGps();
-        tts = new TextToSpeech(this, st -> {
-            if (st == TextToSpeech.SUCCESS) {
-                applyTtsLang();
-                tts.setAudioAttributes(navAttrs());
-                tts.setOnUtteranceProgressListener(utterances);
-                ttsReady = true;
-            }
-        });
+        ttsRestartAt = SystemClock.elapsedRealtime();
+        initTts();
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         cpuLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "qixing:nav");
         h.post(heartbeat);
@@ -291,6 +289,7 @@ public class NavService extends Service {
     }
 
     void setVoice(boolean on) {
+        Log.i(TAG, "voice prompts " + (on ? "on" : "off"));
         voiceOn = on;
         getSharedPreferences("p", MODE_PRIVATE).edit().putBoolean("voice", on).apply();
     }
@@ -298,6 +297,8 @@ public class NavService extends Service {
     // ---------------------------------------------------------------- navigation control
 
     void startNav(Route r, boolean sim) {
+        // An engine idle for a long time may have been cut off: start the run with a fresh one.
+        if (SystemClock.elapsedRealtime() - Math.max(ttsLastOk, ttsRestartAt) > TTS_IDLE_MS) restartTts("idle before a run", null);
         h.post(() -> {
             h.removeCallbacks(simTick);
             route = r;
@@ -859,22 +860,32 @@ public class NavService extends Service {
             try {
                 double[][] x = Crossings.fetch(r);
                 r.crossings = x;
-                Log.i(TAG, "crossings: " + x.length);
+                Log.i(TAG, "crossings: " + x.length + " (try " + tryNo + ")");
+                if (tryNo > CROSSING_WARN_TRY) h.post(() -> {
+                    // They were announced as missing: say they are back.
+                    if (navigating && route == r && !arrived) {
+                        speak(L.t("过马路提醒已恢复", "Road crossing warnings are back."));
+                        uiMsg = L.t("过马路提醒已恢复", "Crossing warnings are back");
+                        msgUntil = SystemClock.elapsedRealtime() + 10000;
+                    }
+                });
             } catch (Exception e) {
-                Log.w(TAG, "crossings: " + e);
+                Log.w(TAG, "crossings (try " + tryNo + "): " + e);
                 h.post(() -> {
-                    if (!navigating || route != r || crossingTries != tryNo) return;
-                    if (tryNo < 3) {
-                        h.postDelayed(() -> {
-                            if (navigating && route == r && crossingTries == tryNo) loadCrossings(r);
-                        }, 20000);
-                    } else if (!arrived) {
+                    if (!navigating || route != r || crossingTries != tryNo || arrived) return;
+                    if (tryNo == CROSSING_WARN_TRY) {
                         // Never let the warnings go missing without a word.
                         speak(L.t("过马路提醒暂时不可用，请自己注意路口和来车",
                                 "Road crossing warnings are unavailable. Watch for traffic at every junction."));
                         uiMsg = L.t("过马路提醒暂时不可用（地图服务繁忙）", "Crossing warnings unavailable (map service busy)");
                         msgUntil = SystemClock.elapsedRealtime() + 15000;
                     }
+                    // The free map servers come and go (and a home network can be blocked while
+                    // mobile data is not): keep trying for the whole run, gently.
+                    if (tryNo >= CROSSING_MAX_TRIES) return;
+                    h.postDelayed(() -> {
+                        if (navigating && route == r && crossingTries == tryNo) loadCrossings(r);
+                    }, tryNo < CROSSING_WARN_TRY ? 20000 : 60000);
                 });
             }
         });
@@ -1129,21 +1140,116 @@ public class NavService extends Service {
     static final long CLIP_DEADLINE_MS = 2500;
     static final long SLOW_BACKOFF_MS = 60000;
 
+    /**
+     * The speech engine must answer a prompt this soon. Android can drop the app's connection to
+     * the engine after a long idle time; every prompt then fails without a sound, so a prompt with
+     * no answer restarts the engine and is said again on the phone.
+     */
+    static final long TTS_STALL_MS = 4000;
+    static final long TTS_RESTART_GAP_MS = 8000;
+    private volatile String ttsWaitId;
+    private volatile boolean ttsMoved;
+    private volatile long ttsRestartAt;
+    /** A prompt to say as soon as a (re)started engine is ready. */
+    private volatile String ttsRetry;
+    private volatile long ttsLastOk;
+    static final long TTS_IDLE_MS = 10 * 60 * 1000;
+
+    private void initTts() {
+        ttsReady = false;
+        final TextToSpeech[] box = new TextToSpeech[1];
+        box[0] = new TextToSpeech(this, st -> {
+            TextToSpeech t = box[0];
+            if (t == null || t != tts) return; // replaced by a newer engine
+            if (st != TextToSpeech.SUCCESS) {
+                Log.w(TAG, "tts init failed: " + st);
+                return;
+            }
+            applyTtsLang();
+            t.setAudioAttributes(navAttrs());
+            t.setOnUtteranceProgressListener(utterances);
+            ttsReady = true;
+            Log.i(TAG, "tts ready");
+            String again = ttsRetry;
+            ttsRetry = null;
+            if (again != null && voiceOn) speakOnPhone(again);
+        });
+        tts = box[0];
+    }
+
+    /** Restarts the speech engine (at most every few seconds); text is said once it is ready. */
+    private void restartTts(String why, String text) {
+        if (text != null) ttsRetry = text;
+        long now = SystemClock.elapsedRealtime();
+        long since = now - ttsRestartAt;
+        if (since < TTS_RESTART_GAP_MS) {
+            // An engine still starting says ttsRetry when ready; a started one that already
+            // failed again is restarted once the gap is over.
+            if (ttsReady) h.postDelayed(() -> {
+                if (ttsRetry != null) restartTts(why, null);
+            }, TTS_RESTART_GAP_MS - since + 50);
+            return;
+        }
+        ttsRestartAt = now;
+        Log.w(TAG, "tts restart: " + why);
+        TextToSpeech old = tts;
+        try {
+            if (old != null) old.shutdown();
+        } catch (Exception ignored) {
+        }
+        initTts();
+    }
+
+    /** Expects the engine to act on utterance id soon; if it does not, restarts it. */
+    private void watchTts(final String id, final String text) {
+        ttsWaitId = id;
+        ttsMoved = false;
+        h.postDelayed(() -> {
+            if (id.startsWith("g:")) {
+                // A clip not made in time is said on the phone, whether or not the engine is stuck.
+                if (clipText.remove(id.substring(2)) == null) return;
+                if (ttsMoved || !id.equals(ttsWaitId)) {
+                    Log.w(TAG, "tts slow: phone speaks");
+                    speakOnPhone(text);
+                    return;
+                }
+            } else if (ttsMoved || !id.equals(ttsWaitId)) {
+                return;
+            }
+            restartTts("no answer in " + TTS_STALL_MS + " ms", text);
+        }, TTS_STALL_MS);
+    }
+
+    private void ttsHeard(String id) {
+        if (id != null && id.equals(ttsWaitId)) ttsMoved = true;
+    }
+
     private void speak(String s) {
         Log.i(TAG, "say: " + s);
-        if (!voiceOn || !ttsReady) return;
+        if (!voiceOn) {
+            Log.i(TAG, "voice prompts are off: not said");
+            return;
+        }
+        if (!ttsReady) {
+            restartTts("not ready", s);
+            return;
+        }
         try {
             if (voiceOnGlasses && !link.clients.isEmpty() && SystemClock.elapsedRealtime() >= glassesSlowUntil) {
                 java.io.File f = new java.io.File(getCacheDir(), "say" + (clipSeq++ % 4) + ".wav");
                 Bundle p = new Bundle();
+                String id = "g:" + f.getAbsolutePath();
                 clipText.put(f.getAbsolutePath(), s);
-                int r = tts.synthesizeToFile(s, p, f, "g:" + f.getAbsolutePath());
+                watchTts(id, s);
+                int r = tts.synthesizeToFile(s, p, f, id);
                 if (r == TextToSpeech.SUCCESS) return;
+                Log.w(TAG, "tts refused a clip: " + r);
                 clipText.remove(f.getAbsolutePath());
             }
-            tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "q" + SystemClock.elapsedRealtime());
+            speakOnPhone(s);
         } catch (Exception e) {
             Log.w(TAG, "speak: " + e);
+            restartTts("speak: " + e, s);
         }
     }
 
@@ -1151,6 +1257,7 @@ public class NavService extends Service {
             new android.speech.tts.UtteranceProgressListener() {
                 @Override
                 public void onStart(String id) {
+                    ttsHeard(id);
                     if (id != null && id.startsWith("q")) {
                         try {
                             audio.requestAudioFocus(focusReq);
@@ -1161,6 +1268,8 @@ public class NavService extends Service {
 
                 @Override
                 public void onDone(String id) {
+                    ttsHeard(id);
+                    ttsLastOk = SystemClock.elapsedRealtime();
                     if (id == null) return;
                     if (id.startsWith("q")) {
                         releaseFocus();
@@ -1171,6 +1280,8 @@ public class NavService extends Service {
 
                 @Override
                 public void onError(String id) {
+                    ttsHeard(id);
+                    Log.w(TAG, "tts error: " + id);
                     if (id != null && id.startsWith("q")) releaseFocus();
                     if (id != null && id.startsWith("g:")) {
                         // The clip for the glasses could not be made: say it on the phone.
@@ -1196,6 +1307,12 @@ public class NavService extends Service {
      */
     private void sendClip(java.io.File f) {
         String text = clipText.remove(f.getAbsolutePath());
+        if (text == null) {
+            // Too late: the phone has already said this one.
+            //noinspection ResultOfMethodCallIgnored
+            f.delete();
+            return;
+        }
         try {
             byte[] wav = java.nio.file.Files.readAllBytes(f.toPath());
             Wav.Pcm pcm = Wav.parse(wav);
@@ -1232,10 +1349,18 @@ public class NavService extends Service {
     static final int CLIP_RATE = 8000;
 
     private void speakOnPhone(String s) {
+        if (!ttsReady) {
+            restartTts("not ready", s);
+            return;
+        }
         try {
-            tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "q" + SystemClock.elapsedRealtime());
+            String id = "q" + SystemClock.elapsedRealtime();
+            watchTts(id, s);
+            int r = tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, id);
+            if (r != TextToSpeech.SUCCESS) restartTts("speak refused: " + r, s);
         } catch (Exception e) {
             Log.w(TAG, "speak: " + e);
+            restartTts("speak: " + e, s);
         }
     }
 

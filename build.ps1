@@ -58,7 +58,7 @@ function Build-App($name, $targetSdk, $assetsDir, $lang) {
     $manifest = Edition-Manifest $name $lang
     $linkArgs = @("link", "-o", "$work\base.apk", "-I", $jar, "--manifest", $manifest,
         "--min-sdk-version", "28", "--target-sdk-version", "$targetSdk",
-        "--version-code", "20", "--version-name", "2.0.0")
+        "--version-code", "21", "--version-name", "2.0.1")
     if ($assetsDir) { $linkArgs += @("-A", $assetsDir) }
     & "$bt\aapt2.exe" @linkArgs
     if ($LASTEXITCODE -ne 0) { throw "aapt2 failed for $name" }

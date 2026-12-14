@@ -1035,6 +1035,12 @@ public class MainActivity extends Activity {
     private void maybeRunTest() {
         if (testHandled || NavService.I == null) return;
         Intent it = getIntent();
+        if (it.hasExtra("voice")) {
+            // --ez voice true|false: the voice prompts switch, for tests on a locked phone
+            boolean on = it.getBooleanExtra("voice", true);
+            NavService.I.setVoice(on); // also saves it
+            if (voice != null) voice.setChecked(on);
+        }
         String from = it.getStringExtra("sim_from"), to = it.getStringExtra("sim_to");
         String navTo = it.getStringExtra("nav_to");
         if (navTo != null) {
