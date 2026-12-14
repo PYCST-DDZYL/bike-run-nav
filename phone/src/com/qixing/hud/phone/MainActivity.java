@@ -638,7 +638,9 @@ public class MainActivity extends Activity {
             String road = s.uiRoad;
             String msg = s.uiMsg;
             navWarning.setVisibility("car".equals(s.route.profile) ? View.VISIBLE : View.GONE);
+            String then = s.arrived ? "" : s.uiThen;
             navSmall.setText((TextUtils.isEmpty(road) ? "" : road + "\n")
+                    + (TextUtils.isEmpty(then) ? "" : L.t("随后 ", "Then ") + then + "\n")
                     + L.t("剩余 ", "Remaining ") + Geo.fmtDist(s.uiRem) + L.t(" · 预计 ", " · ETA ")
                     + new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date(s.uiEta)) + L.t(" 到达", "")
                     + (s.simulating ? L.t(" · 模拟中", " · simulating") : "")

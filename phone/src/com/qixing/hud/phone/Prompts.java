@@ -40,18 +40,24 @@ final class Prompts {
         String road = Instr.road(next);
         boolean arrive = "arrive".equals(next.type);
         String say = act + (arrive ? "" : (road.isEmpty() ? "" : L.t("，", " ") + road));
-        // A second turn right after this one would otherwise be announced too late to act on
-        // ("前方10米…"): mention it now, the way car navigation says "随后右转".
+        // Turns right after this one would otherwise be announced too late to act on
+        // ("前方10米…"): name them now, the way car navigation says "随后右转". A chain of
+        // turns (left, left again, then right at once) is named in full, up to three turns.
         String then = "";
-        int afterIdx = -1;
-        for (int i = nextIdx + 1; i < r.steps.size(); i++) {
+        int[] chain = new int[2];
+        int nChain = 0;
+        double prev = next.along;
+        for (int i = nextIdx + 1; i < r.steps.size() && nChain < chain.length; i++) {
             Route.Step s = r.steps.get(i);
             if (s.silent && !"arrive".equals(s.type)) continue;
-            if (s.along - next.along < 50) {
-                afterIdx = i;
-                then = L.t("，随后", ", then ") + lc(Instr.action(s));
-            }
-            break;
+            if (Instr.isRoundaboutExit(next, s)) continue; // "第3出口" already says where to leave
+            double gap = s.along - prev;
+            if (gap >= THEN_GAP) break;
+            String word = nChain > 0 ? L.t("，再", ", then ")
+                    : gap < IMMEDIATE_GAP ? L.t("，紧接着", ", then immediately ") : L.t("，随后", ", then ");
+            then += word + lc(Instr.action(s));
+            chain[nChain++] = i;
+            prev = s.along;
         }
         // Where the rider will be when the prompt is heard.
         double lead = Math.max(0, spd) * (Math.min(3, Math.max(0, fixAge)) + SPEAK_LAG);
@@ -62,15 +68,30 @@ final class Prompts {
         } else if (d <= 60 && mdist > 8 && spoken.add(key + ":near")) {
             // (the lower bound on the distance itself: the lead must never skip this prompt)
             spoken.add(key + ":far");
-            out = ahead(Math.max(0, d)) + lc(act) + then;
+            // The street name helps pick the right one of two close side streets; left out when
+            // a chain of turns follows, so the prompt stays short enough to finish in time.
+            String name = then.isEmpty() && !arrive && !road.isEmpty() ? L.t("，", " ") + road : "";
+            out = ahead(Math.max(0, d)) + lc(act) + name + then;
         }
-        if (afterIdx >= 0 && spoken.contains(key + ":near")) {
-            // Already announced as "随后…": no separate, too-late prompt for it.
-            spoken.add(r.id + ":" + afterIdx + ":far");
-            spoken.add(r.id + ":" + afterIdx + ":near");
+        if (spoken.contains(key + ":near")) {
+            // Already announced as "随后…": no separate far prompt for those turns. A turn far
+            // enough after its predecessor still gets its own short "前方30米，右转" once the
+            // first turn is done; one that follows at once (no time to say anything) does not.
+            prev = next.along;
+            for (int k = 0; k < nChain; k++) {
+                Route.Step s = r.steps.get(chain[k]);
+                spoken.add(r.id + ":" + chain[k] + ":far");
+                if (s.along - prev < IMMEDIATE_GAP) spoken.add(r.id + ":" + chain[k] + ":near");
+                prev = s.along;
+            }
         }
         return out;
     }
+
+    /** A turn closer than this after the previous one is announced together with it. */
+    static final double THEN_GAP = 50;
+    /** Closer than this there is no time for a prompt of its own between the two turns. */
+    static final double IMMEDIATE_GAP = 25;
 
     /** "前方250米，" / "In 250 meters, ". */
     static String ahead(double m) {

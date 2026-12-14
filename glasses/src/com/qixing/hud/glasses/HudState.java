@@ -20,6 +20,12 @@ final class HudState implements Cloneable {
     int seg, exit, srid;
     long eta;
     String man = "", act = "", road = "", msg = "", dest = "";
+    /** The turn after the next one and its distance after it (gap < 0: none). */
+    String man2 = "", act2 = "";
+    int exit2;
+    double gap = -1;
+    /** When the next maneuver is a roundabout: metres from its entry to its exit (else < 0). */
+    double rlen = -1;
     long stateAt;
 
     /** Shallow copy for drawing; arrays are replaced, never modified, so sharing them is safe. */
@@ -104,6 +110,11 @@ final class HudState implements Cloneable {
                 mdist = j.optDouble("mdist", 0);
                 mlat = j.optDouble("mlat", 0);
                 mlon = j.optDouble("mlon", 0);
+                man2 = str(j, "man2");
+                act2 = str(j, "act2");
+                exit2 = j.optInt("exit2", 0);
+                gap = j.optDouble("gap", -1);
+                rlen = j.optDouble("rlen", -1);
                 rem = j.optDouble("rem", 0);
                 eta = j.optLong("eta", 0);
                 dest = str(j, "dest");

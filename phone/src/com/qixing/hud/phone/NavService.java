@@ -51,6 +51,8 @@ public class NavService extends Service {
     volatile Route route;
     volatile boolean navigating, simulating, arrived, rerouting;
     volatile String uiAction = "", uiRoad = "", uiMsg = "", uiMan = "";
+    /** The turn right after the next one, when it follows within Prompts.THEN_GAP; else "". */
+    volatile String uiThen = "";
     volatile int uiExit;
     volatile double uiMdist, uiRem;
     volatile long uiEta;
@@ -255,6 +257,7 @@ public class NavService extends Service {
             prompts.clear();
             uiAction = "";
             uiMan = "";
+            uiThen = "";
             uiExit = 0;
             uiRoad = "";
             uiMdist = 0;
@@ -497,6 +500,28 @@ public class NavService extends Service {
             mlon = next.lon;
             if ("arrive".equals(next.type)) road = r.destName;
         }
+        // The turn after the next one, and how far after it: shown as "随后 ↱" on the glasses and
+        // the phone when it follows closely, and used to lay the turn arrow over both turns.
+        // A roundabout's own "exit roundabout" step is part of it, not a turn of its own: its
+        // distance is sent as rlen (the arrow and the ring end there) and it is skipped here.
+        String man2 = "", act2 = "";
+        int exit2 = 0;
+        double gap = -1, rlen = -1;
+        if (next != null) {
+            for (int i = nextIdx + 1; i < r.steps.size(); i++) {
+                Route.Step s = r.steps.get(i);
+                if (s.silent && !"arrive".equals(s.type)) continue;
+                if (Instr.isRoundaboutExit(next, s)) {
+                    rlen = Math.max(0, s.along - next.along);
+                    continue;
+                }
+                man2 = s.code;
+                act2 = Instr.action(s);
+                exit2 = s.exit;
+                gap = Math.max(0, s.along - next.along);
+                break;
+            }
+        }
         if (arrived) {
             act = L.t("已到达", "Arrived");
             road = r.destName;
@@ -518,6 +543,7 @@ public class NavService extends Service {
         double brg = tracker.brg;
 
         uiAction = act;
+        uiThen = !arrived && gap >= 0 && gap < Prompts.THEN_GAP ? act2 : "";
         uiMan = code;
         uiExit = exit;
         uiRoad = road;
@@ -548,6 +574,13 @@ public class NavService extends Service {
             j.put("mdist", Math.round(mdist));
             j.put("mlat", mlat);
             j.put("mlon", mlon);
+            if (gap >= 0 && !arrived) {
+                j.put("man2", man2);
+                j.put("act2", act2);
+                j.put("exit2", exit2);
+                j.put("gap", Math.round(gap));
+            }
+            if (rlen >= 0 && !arrived) j.put("rlen", Math.round(rlen));
             j.put("rem", Math.round(rem));
             j.put("eta", eta);
             j.put("dest", r.destName);

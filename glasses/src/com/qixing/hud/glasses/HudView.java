@@ -172,7 +172,24 @@ final class HudView extends View {
         c.drawText(du[1], x + w + 6, 72, txt);
         String act = s.mdist > 2000 && "straight".equals(s.man) ? L.t("沿当前道路直行", "Continue straight") : s.act;
         String line = s.road.isEmpty() ? act : act + " · " + s.road;
-        drawLeft(c, ellipsize(line, 380, 22), x, 98, 22, G, false);
+        boolean then = thenClose(s);
+        drawLeft(c, ellipsize(line, then ? 290 : 380, 22), x, 98, 22, G, false);
+        if (then) {
+            // The turn right after this one, the way car navigation shows "then ↱": a rider
+            // who knows a second turn is coming can line up for it before the first.
+            fill.setColor(GDD);
+            c.drawRoundRect(new RectF(388, 26, 476, 102), 10, 10, fill);
+            txt.setTypeface(Typeface.DEFAULT_BOLD);
+            txt.setTextSize(17);
+            txt.setColor(G);
+            String tw = s.gap < 25 ? L.t("紧接着", "then") : L.t("随后", "then");
+            c.drawText(tw, 432 - txt.measureText(tw) / 2, 46, txt);
+            c.save();
+            c.translate(408, 50);
+            c.scale(0.3f, 0.3f);
+            drawManeuver(c, s.man2, s.exit2, new RectF(0, 0, 160, 160));
+            c.restore();
+        }
         fill.setColor(GDD);
         c.drawRect(0, 104, 480, 106, fill);
 
@@ -294,16 +311,30 @@ final class HudView extends View {
         glat = s.lat;
         glon = s.lon;
         int split = fresh ? Math.max(0, Math.min(n - 1, s.seg + 1)) : 0;
-        boolean turn = fresh && s.mdist < 450 && s.man != null
-                && !"straight".equals(s.man) && !"arrive".equals(s.man);
+        // Every announced maneuver gets the arrow, "keep straight" at a fork included: that is
+        // exactly where a rider is unsure which branch is meant.
+        boolean turn = fresh && s.mdist < 450 && s.man != null && !s.man.isEmpty()
+                && !"arrive".equals(s.man) && !"depart".equals(s.man);
+        // How far past the turn the arrow reaches: through a following turn when one comes right
+        // after (the arrow then shows the whole "left, then right" path), round a roundabout to
+        // its exit, otherwise a short way and never into the next maneuver.
+        // (a roundabout's own exit step also carries the roundabout icon, but has no exit
+        // number and no rlen: its arrow ends a short way past the exit like any turn)
+        boolean round = "roundabout".equals(s.man) && (s.rlen >= 0 || s.exit > 0);
+        double after;
+        if (thenClose(s)) after = s.gap + 20;
+        else if (round) after = s.rlen >= 0 ? s.rlen + 15 : s.gap > 0 ? Math.min(90, Math.max(24, s.gap - 5)) : 60;
+        else after = s.gap > 0 ? Math.min(24, Math.max(8, s.gap - 5)) : 24;
 
         c.save();
         c.concat(persp);
         stroke.setStrokeCap(Paint.Cap.ROUND);
 
-        // 1. The next junction's other roads: dim road bands from one centre point, so a
-        //    crossroads looks like a crossroads. Only this junction; nothing else on the map.
-        if (turn && s.mdist < 250) drawJunction(c, s, split);
+        // 1. The roads at the turn: dim road bands from one centre point, so a crossroads looks
+        //    like a crossroads; also the side streets just before it and the junction of a turn
+        //    that follows at once. Nothing else: the rest of the map stays empty.
+        if (turn && s.mdist < 250) drawJunctions(c, s, split);
+        if (round && fresh && s.mdist < 250 && s.rlen > 5) drawRoundabout(c, s, split);
 
         // 2. Where I came from: a short dim band (the last 50 m). Only a short stretch: ground
         //    far behind me lies past the tilt's vanishing line and would be drawn mirrored.
@@ -329,17 +360,17 @@ final class HudView extends View {
 
         // 3. The road ahead: a band up to a little past the next turn, with chevrons showing
         //    the direction of travel (the way Google Maps / Amap mark a route).
-        double limit = fresh ? s.mdist + Math.max(60, 200 * gmpp) : 1500;
+        double limit = fresh ? s.mdist + Math.max(80, after + 40) : 1500;
         if (routeAhead(s, split, 0, limit, ahead)) {
             stroke.setColor(RT);
             stroke.setStrokeWidth(ROAD_W);
             c.drawPath(ahead, stroke);
             drawChevrons(c, ahead, turn ? (float) ((s.mdist - 40) / gmpp) : Float.MAX_VALUE,
-                    turn ? (float) ((s.mdist + 30) / gmpp) : -1);
+                    turn ? (float) ((s.mdist + after + 10) / gmpp) : -1);
         }
 
         // 4. The turn itself: a bright arrow laid on the road through the junction.
-        if (turn && routeAhead(s, split, Math.max(0, s.mdist - 32), s.mdist + 24, arrow)) {
+        if (turn && routeAhead(s, split, Math.max(0, s.mdist - 32), s.mdist + after, arrow)) {
             stroke.setStrokeCap(Paint.Cap.BUTT);
             stroke.setColor(Color.BLACK);
             stroke.setStrokeWidth(24);
@@ -423,20 +454,106 @@ final class HudView extends View {
         return false;
     }
 
-    private void drawJunction(Canvas c, HudState s, int split) {
-        if (!routePoint(s, split, Math.max(0, s.mdist - 15), ll)) return;
-        double inB = Geo.bearing(ll[0], ll[1], s.mlat, s.mlon);
-        if (!routePoint(s, split, s.mdist + 15, ll)) return;
-        double outB = Geo.bearing(s.mlat, s.mlon, ll[0], ll[1]);
-        ground(s.mlat, s.mlon, pt);
-        float jx = pt[0], jy = pt[1];
-        float len = (float) Math.min(260, 70 / gmpp);
+    /** A turn that follows the next one closely enough to be announced with it. */
+    private static boolean thenClose(HudState s) {
+        return !s.arr && s.gap >= 0 && s.gap < 50 && s.man2 != null && !s.man2.isEmpty();
+    }
+
+    private void drawJunctions(Canvas c, HudState s, int split) {
         stroke.setColor(GDD);
         stroke.setStrokeWidth(ROAD_W);
+        stroke.setStrokeCap(Paint.Cap.ROUND);
+        float len = (float) Math.min(260, 70 / gmpp);
+        // The turn itself.
+        junctionAt(c, s, split, s.mlat, s.mlon, s.mdist, 20, len);
+        // A turn right after it (left, then right at once): its roads too.
+        if (thenClose(s)) {
+            int k = stepAt(s, s.along + s.mdist);
+            if (k >= 0 && k + 1 < s.slat.length) {
+                junctionAt(c, s, split, s.slat[k + 1], s.slon[k + 1], s.mdist + s.gap, 20, len);
+            }
+        }
+        // Side streets up to 60 m before the turn, shorter: with them on screen "the second
+        // street on the left" can be told from the first, which a voice prompt alone cannot do.
+        double[] cl = new double[8];
+        int nc = 0;
+        for (int i = 0; i < s.xlat.length && nc < cl.length; i += 1) {
+            double dm = Geo.dist(s.mlat, s.mlon, s.xlat[i], s.xlon[i]);
+            if (dm <= 20 || dm > 60) continue;
+            if (Geo.dist(s.lat, s.lon, s.xlat[i], s.xlon[i]) >= s.mdist) continue; // beyond the turn
+            boolean seen = false;
+            for (int k = 0; k < nc; k += 2) {
+                if (Geo.dist(cl[k], cl[k + 1], s.xlat[i], s.xlon[i]) < 12) seen = true;
+            }
+            if (seen) continue;
+            cl[nc++] = s.xlat[i];
+            cl[nc++] = s.xlon[i];
+            junctionAt(c, s, split, s.xlat[i], s.xlon[i], s.mdist - dm, 12, len * 0.6f);
+        }
+    }
+
+    /**
+     * The roundabout as a ring, so the rider sees a roundabout and not a bend in the road:
+     * the circle through its entry, the middle of the ridden arc, and its exit. A first exit
+     * barely bends the route; then no believable circle exists and none is drawn.
+     */
+    private void drawRoundabout(Canvas c, HudState s, int split) {
+        float[] p = new float[6];
+        double[] d = {s.mdist, s.mdist + s.rlen / 2, s.mdist + s.rlen};
+        for (int k = 0; k < 3; k++) {
+            if (!routePoint(s, split, d[k], ll)) return;
+            ground(ll[0], ll[1], pt);
+            p[2 * k] = pt[0];
+            p[2 * k + 1] = pt[1];
+        }
+        double ax = p[0], ay = p[1], bx = p[2], by = p[3], cx = p[4], cy = p[5];
+        double den = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+        if (Math.abs(den) < 1e-6) return;
+        double a2 = ax * ax + ay * ay, b2 = bx * bx + by * by, c2 = cx * cx + cy * cy;
+        double ux = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / den;
+        double uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / den;
+        double rad = Math.hypot(ax - ux, ay - uy);
+        if (rad * gmpp > 35 || rad * gmpp < 4) return;
+        stroke.setColor(GDD);
+        stroke.setStrokeWidth(ROAD_W);
+        c.drawCircle((float) ux, (float) uy, (float) rad, stroke);
+    }
+
+    /** Index of the step nearest the given distance along the route, or -1. */
+    private static int stepAt(HudState s, double along) {
+        int best = -1;
+        double bd = 30;
+        for (int i = 0; i < s.salong.length; i++) {
+            double d = Math.abs(s.salong[i] - along);
+            if (d < bd) {
+                bd = d;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * The roads of one junction that the route does not use, as dim bands from the route at
+     * dAhead metres ahead. Side roads recorded within radius of (jla, jlo) belong to it.
+     */
+    private void junctionAt(Canvas c, HudState s, int split, double jla, double jlo, double dAhead,
+                            double radius, float len) {
+        if (dAhead < 0) return;
+        if (!routePoint(s, split, Math.max(0, dAhead - 15), ll)) return;
+        double bla = ll[0], blo = ll[1];
+        if (!routePoint(s, split, dAhead, ll)) return;
+        double cla = ll[0], clo = ll[1];
+        if (!routePoint(s, split, dAhead + 15, ll)) return;
+        double inB = Geo.bearing(bla, blo, cla, clo);
+        double outB = Geo.bearing(cla, clo, ll[0], ll[1]);
+        ground(cla, clo, pt);
+        float jx = pt[0], jy = pt[1];
         double[] drawn = new double[8];
         int nd = 0;
+        double head = Math.atan2(gsb, gcb);
         for (int i = 0; i < s.xlat.length && nd < drawn.length; i++) {
-            if (Geo.dist(s.mlat, s.mlon, s.xlat[i], s.xlon[i]) > 20) continue;
+            if (Geo.dist(jla, jlo, s.xlat[i], s.xlon[i]) > radius) continue;
             double br = s.xbrg[i];
             // Skip the road I arrive on and the road I leave on (the route draws those), and
             // twins of a road already drawn (dual carriageways, a junction split in two).
@@ -445,7 +562,7 @@ final class HudView extends View {
             for (int k = 0; k < nd; k++) if (angDiff(br, drawn[k]) < 30) twin = true;
             if (twin) continue;
             drawn[nd++] = br;
-            double rel = Math.toRadians(br) - Math.atan2(gsb, gcb);
+            double rel = Math.toRadians(br) - head;
             c.drawLine(jx, jy, jx + (float) (len * Math.sin(rel)), jy - (float) (len * Math.cos(rel)), stroke);
         }
     }

@@ -11,10 +11,18 @@ final class Instr {
                 || type.equals("exit roundabout") || type.equals("exit rotary");
     }
 
+    /** step is the exit of the roundabout that `round` enters (announced as part of it). */
+    static boolean isRoundaboutExit(Route.Step round, Route.Step step) {
+        return isRoundabout(round.type) && !round.type.startsWith("exit")
+                && (step.type.equals("exit roundabout") || step.type.equals("exit rotary"));
+    }
+
     static String code(String type, String mod) {
         if ("arrive".equals(type)) return "arrive";
         if ("depart".equals(type)) return "depart";
-        if (type.equals("exit roundabout") || type.equals("exit rotary")) return dirCode(mod);
+        // Leaving a roundabout: its "right" is the side of the exit, while the ride itself
+        // still curves round the ring; a plain right arrow next to that curve misleads.
+        if (type.equals("exit roundabout") || type.equals("exit rotary")) return "roundabout";
         if (isRoundabout(type)) return "roundabout";
         if ("uturn".equals(mod)) return "uturn";
         if ("fork".equals(type) || "merge".equals(type) || "on ramp".equals(type) || "off ramp".equals(type)) {
