@@ -29,6 +29,12 @@ final class Tracker {
      * jogging pace on; running sets it lower than riding (Route.run()).
      */
     double minMove = 2;
+    /**
+     * Set before each update while running with the step detector: the fix's accuracy (m) and the
+     * speed from steps (m/s, 0: none). The steps then carry the position forward, and a vague fix
+     * only nudges it, instead of pulling it 10-20 m to wherever the fix wandered.
+     */
+    double acc = 10, stepSpd;
 
     private Route route;
     private Route.Match match;
@@ -65,11 +71,16 @@ final class Tracker {
             along = m.along;
         } else if (nowNs > lastNs) {
             double dt = Math.min(3, (nowNs - lastNs) / 1e9);
-            double pred = along + (backwards ? -spd : spd) * dt;
+            boolean steps = stepSpd > 0;
+            double v = steps && (acc > 12 || spd < minMove) ? stepSpd : spd;
+            double pred = along + (backwards ? -v : v) * dt;
             double diff = m.along - pred;
             double prev = along;
-            if (Math.abs(diff) > RESET) along = m.along;
-            else along = pred + (spd < 0.8 ? 0.25 : 0.5) * diff; // standing still: GPS noise, not movement
+            double reset = steps ? Math.max(RESET, acc * 1.5) : RESET;
+            double k = steps ? (acc <= 8 ? 0.5 : acc <= 15 ? 0.2 : 0.08)
+                    : spd < 0.8 ? 0.25 : 0.5; // standing still: GPS noise, not movement
+            if (Math.abs(diff) > reset) along = m.along;
+            else along = pred + k * diff;
             // Riding forward, the distance to the next turn only counts down: a small step back is
             // GPS noise. A real turn-around shows up as "backwards" or as a jump beyond RESET.
             if (!backwards && along < prev && prev - along < 10) along = prev;
@@ -87,6 +98,21 @@ final class Tracker {
             brg = !Double.isNaN(gpsBrg) && spd > 1.5 ? gpsBrg : routeBrg;
         }
         return m;
+    }
+
+    /**
+     * No fix for a while, but the steps say the runner is still going: carry the position along
+     * the route by that much (only while on the route). The next fix corrects it.
+     */
+    void coast(Route r, double metres, long nowNs) {
+        if (r != route || along < 0 || !snapped || !(metres > 0)) return;
+        along = Math.min(r.totalDist, along + metres);
+        // The next fix predicts from now on, not from the last fix: no counting this twice.
+        if (nowNs > lastNs) lastNs = nowNs;
+        r.pointAt(along, a);
+        lat = a[0];
+        lon = a[1];
+        brg = bearingAround(r, along);
     }
 
     /**

@@ -94,17 +94,50 @@ public class NavService extends Service {
     private int clipSeq;
 
     private final LocationListener gpsListener = new LocationListener() {
-        @Override public void onLocationChanged(Location loc) { onLocation(loc, true); }
+        @Override public void onLocationChanged(Location loc) { onLocation(loc, SRC_GPS); }
         @Override public void onStatusChanged(String p, int s, Bundle b) {}
         @Override public void onProviderEnabled(String p) {}
         @Override public void onProviderDisabled(String p) {}
     };
     private final LocationListener netListener = new LocationListener() {
-        @Override public void onLocationChanged(Location loc) { onLocation(loc, false); }
+        @Override public void onLocationChanged(Location loc) { onLocation(loc, SRC_NET); }
         @Override public void onStatusChanged(String p, int s, Bundle b) {}
         @Override public void onProviderEnabled(String p) {}
         @Override public void onProviderDisabled(String p) {}
     };
+
+    /** Android's fused location (GPS + Wi-Fi + motion sensors), where the phone has it. */
+    private final LocationListener fusedListener = new LocationListener() {
+        @Override public void onLocationChanged(Location loc) { onLocation(loc, SRC_FUSED); }
+        @Override public void onStatusChanged(String p, int s, Bundle b) {}
+        @Override public void onProviderEnabled(String p) {}
+        @Override public void onProviderDisabled(String p) {}
+    };
+    static final int SRC_GPS = 0, SRC_NET = 1, SRC_FUSED = 2;
+    private volatile long lastGpsSeenNs, lastFusedNs;
+    private volatile double lastGpsAcc = 99, lastFusedAcc = 99;
+
+    // Running: steps keep the position moving when GPS wanders or drops out for a moment.
+    private final StepPace steps = new StepPace();
+    private android.hardware.SensorManager sensors;
+    private boolean stepsOn;
+    private final android.hardware.SensorEventListener stepListener = new android.hardware.SensorEventListener() {
+        @Override public void onSensorChanged(android.hardware.SensorEvent e) { steps.onStep(e.timestamp); }
+        @Override public void onAccuracyChanged(android.hardware.Sensor sensor, int accuracy) {}
+    };
+    /** Metres carried forward on steps since the last fix (bounded: steps cannot steer). */
+    private double coasted;
+    static final double MAX_COAST = 80;
+
+    // Weak position: said once, so the runner or rider knows to check the street signs.
+    private long weakSince;
+    private long goodSince;
+    private boolean weakSpoken;
+    static final long WEAK_MS = 6000;
+    static final double WEAK_ACC = 20;
+
+    /** Router.RIDE or Router.RUN: picked on the phone or on the glasses; remembered. */
+    volatile String sport = Router.RIDE;
 
     @Override
     public void onCreate() {
@@ -115,6 +148,8 @@ public class NavService extends Service {
         voiceOn = prefs.getBoolean("voice", true);
         voiceOnGlasses = prefs.getBoolean("voiceGlasses", true);
         ecoScreen = prefs.getBoolean("eco", false);
+        sport = Router.RUN.equals(prefs.getString("sport", Router.RIDE)) ? Router.RUN : Router.RIDE;
+        link.onSport = this::setSportFromGlasses;
         audio = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
         focusReq = new android.media.AudioFocusRequest.Builder(
                 android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
@@ -159,6 +194,7 @@ public class NavService extends Service {
         try {
             lm.removeUpdates(gpsListener);
             lm.removeUpdates(netListener);
+            lm.removeUpdates(fusedListener);
         } catch (Exception ignored) {
         }
         link.stop();
@@ -195,6 +231,20 @@ public class NavService extends Service {
             lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000, 0, gpsListener, th.getLooper());
         } catch (Exception e) {
             Log.w(TAG, "gps: " + e);
+        }
+        try {
+            // Android 12+: the system's fused position. Near tall buildings and under trees it is
+            // usually steadier than GPS alone; either one is used, whichever is better right now.
+            if (Build.VERSION.SDK_INT >= 31 && lm.getAllProviders().contains(LocationManager.FUSED_PROVIDER)) {
+                // High accuracy explicitly: the plain request would be "balanced" (power-saving).
+                android.location.LocationRequest req = new android.location.LocationRequest.Builder(1000)
+                        .setQuality(android.location.LocationRequest.QUALITY_HIGH_ACCURACY)
+                        .setMinUpdateIntervalMillis(1000)
+                        .build();
+                lm.requestLocationUpdates(LocationManager.FUSED_PROVIDER, req, r -> h.post(r), fusedListener);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "fused location: " + e);
         }
         try {
             if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
@@ -257,6 +307,10 @@ public class NavService extends Service {
             awayCount = 0;
             rejected = 0;
             glassesSeen = !link.clients.isEmpty();
+            weakSince = 0;
+            weakSpoken = false;
+            coasted = 0;
+            setSteps(r.run() && !sim);
             glassesLostSpoken = false;
             glassesLostAt = 0;
             crossingTries = 0;
@@ -345,7 +399,21 @@ public class NavService extends Service {
             watchGlasses();
             if (SystemClock.elapsedRealtime() - lastStateAt > 1500) {
                 // No fresh fix: refresh the glasses (GPS-weak flag, clock) without re-judging position.
-                if (navigating && route != null && last != null && !simulating) processNav(last, false);
+                // Running, the steps carry the position on along the route meanwhile.
+                boolean coast = false;
+                if (navigating && route != null && route.run() && stepsOn && !simulating && !arrived) {
+                    double v = steps.speed(SystemClock.elapsedRealtimeNanos());
+                    if (v > 0 && coasted < MAX_COAST) {
+                        double d = Math.min(v * 1.0, MAX_COAST - coasted);
+                        coasted += d;
+                        tracker.coast(route, d, SystemClock.elapsedRealtimeNanos());
+                        coast = true;
+                    }
+                }
+                if (navigating && route != null && last != null && !simulating) {
+                    if (!gpsGood() && !fusedPreferred()) watchAccuracy(99);
+                    processNav(last, false, coast);
+                }
                 else if (!navigating) sendIdle();
                 // Nothing to report (e.g. no fix yet): still keep the link alive, or the glasses'
                 // 9-second watchdog would drop and redial it over and over.
@@ -375,16 +443,35 @@ public class NavService extends Service {
                         FixTiming.START_MAX_MS);
     }
 
-    private void onLocation(Location loc, boolean gps) {
+    /** The fused position is used while it is fresh and at least about as precise as GPS. */
+    private boolean fusedPreferred() {
+        long now = SystemClock.elapsedRealtimeNanos();
+        boolean fused = now - lastFusedNs < 2_500_000_000L;
+        boolean gpsFresh = now - lastGpsSeenNs < 2_500_000_000L;
+        return fused && (!gpsFresh || lastFusedAcc <= lastGpsAcc + 3);
+    }
+
+    private void onLocation(Location loc, int src) {
         long fixNs = loc.getElapsedRealtimeNanos();
         if (!FixTiming.recent(fixNs, SystemClock.elapsedRealtimeNanos(), FixTiming.LIVE_MAX_MS)) return;
+        double fixAcc = loc.hasAccuracy() ? loc.getAccuracy() : 50;
+        if (src == SRC_GPS) {
+            lastGpsSeenNs = fixNs;
+            lastGpsAcc = fixAcc;
+            if (fusedPreferred()) return;
+        } else if (src == SRC_FUSED) {
+            lastFusedNs = fixNs;
+            lastFusedAcc = fixAcc;
+            if (!fusedPreferred()) return;
+        }
+        boolean gps = src != SRC_NET;
         Location previous = last;
         if (previous != null && fixNs <= previous.getElapsedRealtimeNanos()) {
             // Providers can deliver an older cached fix after a newer one. It must not move the
             // rider backwards or count twice toward an off-route decision.
             return;
         }
-        if (!gps && gpsGood()) return; // GPS is better whenever we have it
+        if (!gps && (gpsGood() || fusedPreferred())) return; // GPS is better whenever we have it
         if (navigating && !simulating) {
             // While riding, a bad fix is worse than no fix: it would move the rider on the map,
             // and could even look like an arrival. Skip very imprecise fixes and impossible jumps
@@ -403,7 +490,8 @@ public class NavService extends Service {
             }
         }
         rejected = 0;
-        if (gps) lastGpsFixNs = fixNs;
+        if (src == SRC_GPS || (src == SRC_FUSED && fixAcc <= WEAK_ACC)) lastGpsFixNs = fixNs;
+        coasted = 0;
         loc = withMotion(loc);
         last = loc;
         if (simulating) return;
@@ -433,15 +521,20 @@ public class NavService extends Service {
     }
 
     private void processNav(Location loc, boolean fresh) {
+        processNav(loc, fresh, false);
+    }
+
+    /** coast: no new fix, but the position was carried forward on steps (prompts still count). */
+    private void processNav(Location loc, boolean fresh, boolean coast) {
         // Runs on the location thread: an exception here would close the app mid-ride.
         try {
-            processNavInner(loc, fresh);
+            processNavInner(loc, fresh, coast);
         } catch (Throwable t) {
             Log.w(TAG, "nav: " + t);
         }
     }
 
-    private void processNavInner(Location loc, boolean fresh) {
+    private void processNavInner(Location loc, boolean fresh, boolean coast) {
         Route r = route;
         if (r == null) return;
         double la = loc.getLatitude(), lo = loc.getLongitude();
@@ -450,6 +543,15 @@ public class NavService extends Service {
         if (!fresh) spd = 0; // stale fix: we do not know that we are moving
         else speedAvg = speedAvg * 0.9 + spd * 0.1;
 
+        long nowNs = SystemClock.elapsedRealtimeNanos();
+        if (fresh && r.run() && stepsOn) {
+            steps.calibrate(spd, acc, nowNs);
+            tracker.acc = acc;
+            tracker.stepSpd = steps.speed(nowNs);
+        } else {
+            tracker.stepSpd = 0;
+        }
+        if (fresh && !simulating) watchAccuracy(acc);
         Route.Match m = tracker.update(r, la, lo, spd,
                 loc.hasBearing() ? loc.getBearing() : Double.NaN,
                 fresh ? loc.getElapsedRealtimeNanos() : 0);
@@ -548,7 +650,7 @@ public class NavService extends Service {
         }
 
         // Voice prompts (see Prompts).
-        if (fresh && next != null && !arrived) {
+        if ((fresh || coast) && next != null && !arrived) {
             String text = prompts.next(r, nextIdx, mdist, spd, ageSec(loc));
             if (text != null) speak(text);
         }
@@ -601,8 +703,8 @@ public class NavService extends Service {
             if (rlen >= 0 && !arrived) j.put("rlen", Math.round(rlen));
             j.put("rem", Math.round(rem));
             j.put("eta", eta);
+            j.put("sport", r.sport);
             if (r.run()) {
-                j.put("sport", Router.RUN);
                 // The next road crossing, for the warning on the glasses.
                 double[] x = arrived ? null : Crossings.nextAfter(r.crossings, along - 3);
                 if (x != null && x[0] - along <= 150) {
@@ -637,6 +739,7 @@ public class NavService extends Service {
     }
 
     private void stopNavNow() {
+        setSteps(false);
         // A preview may run while an unfinished real ride is saved for later.
         if (navigating && !simulating) clearResume();
         navigating = false;
@@ -649,6 +752,70 @@ public class NavService extends Service {
         link.sendRoute("{\"type\":\"route\",\"rid\":-1,\"pts\":[]}");
         sendIdle();
         updateNotif(idleTitle(), idleText());
+    }
+
+    /** Step detector on while running (needs the "physical activity" permission). */
+    private void setSteps(boolean on) {
+        try {
+            if (sensors == null) sensors = (android.hardware.SensorManager) getSystemService(SENSOR_SERVICE);
+            if (on == stepsOn) return;
+            if (!on) {
+                sensors.unregisterListener(stepListener);
+                stepsOn = false;
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= 29 && checkSelfPermission(android.Manifest.permission.ACTIVITY_RECOGNITION)
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                Log.i(TAG, "steps: no permission");
+                return;
+            }
+            android.hardware.Sensor sd = sensors.getDefaultSensor(android.hardware.Sensor.TYPE_STEP_DETECTOR);
+            if (sd == null) return;
+            steps.reset();
+            stepsOn = sensors.registerListener(stepListener, sd, android.hardware.SensorManager.SENSOR_DELAY_FASTEST, h);
+        } catch (Exception e) {
+            Log.w(TAG, "steps: " + e);
+        }
+    }
+
+    /**
+     * Tells the rider once when the position has been vague for a few seconds (tall buildings,
+     * trees, a tunnel): the turn distances may be off, so check the street signs. acc 99: no fix.
+     */
+    private void watchAccuracy(double acc) {
+        long now = SystemClock.elapsedRealtime();
+        if (acc > WEAK_ACC) {
+            goodSince = 0;
+            if (weakSince == 0) weakSince = now;
+            if (!weakSpoken && now - weakSince >= WEAK_MS && !arrived) {
+                weakSpoken = true;
+                speak(L.t("定位信号弱，距离可能不准，请留意路口和路牌", "Weak GPS signal. Distances may be off; watch for the street signs."));
+                uiMsg = L.t("定位信号弱 · 请看路牌", "Weak GPS · check street signs");
+                msgUntil = now + 10000;
+            }
+        } else if (acc <= 12) {
+            weakSince = 0;
+            if (goodSince == 0) goodSince = now;
+            if (now - goodSince > 20000) weakSpoken = false; // good for a while: a new weak spell is said again
+        }
+    }
+
+    /** The glasses picked a mode (swipe and tap on the frame). Only between rides. */
+    private void setSportFromGlasses(String v) {
+        h.post(() -> {
+            if (navigating) return;
+            String to = Router.RUN.equals(v) ? Router.RUN : Router.RIDE;
+            setSport(to);
+            speak(Router.RUN.equals(to) ? L.t("已切换到跑步模式", "Running mode.") : L.t("已切换到骑行模式", "Cycling mode."));
+        });
+    }
+
+    void setSport(String to) {
+        sport = Router.RUN.equals(to) ? Router.RUN : Router.RIDE;
+        getSharedPreferences("p", MODE_PRIVATE).edit().putString("sport", sport).apply();
+        h.post(() -> {
+            if (!navigating) sendIdle();
+        });
     }
 
     /**
@@ -800,6 +967,7 @@ public class NavService extends Service {
             j.put("type", "state");
             j.put("nav", false);
             j.put("gps", gpsGood());
+            j.put("sport", sport);
             j.put("lang", L.en ? "en" : "zh");
             if (l != null) {
                 j.put("lat", l.getLatitude());

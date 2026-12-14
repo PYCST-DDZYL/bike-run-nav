@@ -597,6 +597,7 @@ public class MainActivity extends Activity {
         if (to.equals(sport)) return;
         sport = to;
         getSharedPreferences("p", MODE_PRIVATE).edit().putString("sport", to).apply();
+        if (NavService.I != null) NavService.I.setSport(to);
         applySport();
         Toast.makeText(this, Router.RUN.equals(to)
                 ? L.t("跑步模式：走人行道和步道，过马路前会提醒", "Running: pavements and footpaths, with a warning before each road crossing")
@@ -643,6 +644,11 @@ public class MainActivity extends Activity {
 
     private void refreshStatus() {
         NavService s = NavService.I;
+        // The mode may have been picked on the glasses.
+        if (s != null && !s.sport.equals(sport)) {
+            sport = s.sport;
+            applySport();
+        }
         if (s == null) {
             glassesDot.setColor(GREY);
             glassesVal.setText("—");
@@ -727,6 +733,8 @@ public class MainActivity extends Activity {
             need.add(Manifest.permission.BLUETOOTH_SCAN);
         }
         if (Build.VERSION.SDK_INT >= 33) need.add(Manifest.permission.POST_NOTIFICATIONS);
+        // Steps keep a runner's position steady when GPS wanders (running mode only).
+        if (Build.VERSION.SDK_INT >= 29) need.add(Manifest.permission.ACTIVITY_RECOGNITION);
         List<String> missing = new ArrayList<>();
         for (String p : need) if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) missing.add(p);
         if (missing.isEmpty()) startSvc();

@@ -67,9 +67,33 @@ public class HudActivity extends Activity implements HudService.Listener {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
+        // Between rides, on the home screen: swipe on the frame to pick cycling or running,
+        // tap to confirm. During a ride a swipe does nothing (no changing modes by accident).
+        HudService svc = HudService.I;
+        boolean idle = false;
+        if (svc != null) {
+            HudState s = svc.st;
+            synchronized (s) {
+                idle = s.connected && !s.nav;
+            }
+        }
         switch (keyCode) {
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+            case KeyEvent.KEYCODE_DPAD_UP:
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+                if (idle) {
+                    view.swipeSport();
+                    return true;
+                }
+                return super.onKeyDown(keyCode, event);
             case KeyEvent.KEYCODE_DPAD_CENTER:
             case KeyEvent.KEYCODE_ENTER:
+                if (idle && svc != null) {
+                    String pick = view.confirmSport();
+                    if (pick != null) svc.sendSport(pick);
+                    return true;
+                }
                 view.toggleZoom();
                 return true;
             case KeyEvent.KEYCODE_BACK:

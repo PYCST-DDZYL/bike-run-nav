@@ -44,6 +44,35 @@ final class HudView extends View {
         txt.setColor(G);
     }
 
+    /** A mode picked by swiping but not confirmed yet ("ride"/"run"), and since when. */
+    private String pendingSport;
+    private long pendingAt;
+    static final long PENDING_MS = 10000;
+
+    private String shownSport(HudState s) {
+        if (pendingSport != null && System.currentTimeMillis() - pendingAt < PENDING_MS) return pendingSport;
+        pendingSport = null;
+        return "run".equals(s.sport) ? "run" : "ride";
+    }
+
+    /** A swipe: the other mode, waiting for a tap. */
+    void swipeSport() {
+        HudService svc = HudService.I;
+        if (svc == null) return;
+        HudState s = svc.st.snap();
+        pendingSport = "run".equals(shownSport(s)) ? "ride" : "run";
+        pendingAt = System.currentTimeMillis();
+        invalidate();
+    }
+
+    /** A tap: the picked mode, or null when nothing is waiting to be confirmed. */
+    String confirmSport() {
+        String p = pendingSport != null && System.currentTimeMillis() - pendingAt < PENDING_MS ? pendingSport : null;
+        pendingSport = null;
+        invalidate();
+        return p;
+    }
+
     void toggleZoom() {
         zoomIn = !zoomIn;
         invalidate();
@@ -132,10 +161,37 @@ final class HudView extends View {
     /** Connected, no ride: only the corners; the screen stays free for the map once a ride starts. */
     private void drawIdle(Canvas c, HudState s) {
         drawStatus(c, s);
-        float cx = 240, cy = 330;
+        // The mode: two boxes, the current one filled. A swiped-to mode is outlined and blinks
+        // "点一下确认" until a tap confirms it (or 10 s pass).
+        String cur = "run".equals(s.sport) ? "run" : "ride";
+        String shown = shownSport(s);
+        boolean pending = !shown.equals(cur);
+        drawModeBox(c, new RectF(40, 150, 230, 230), L.t("骑行", "Cycling"), "ride".equals(shown), pending);
+        drawModeBox(c, new RectF(250, 150, 440, 230), L.t("跑步", "Running"), "run".equals(shown), pending);
+        if (pending) {
+            drawCentered(c, L.t("点一下镜框确认", "Tap the frame to confirm"), 280, 28, G, true);
+            postInvalidateDelayed(500);
+        } else {
+            drawCentered(c, L.t("左右滑动镜框可切换", "Swipe on the frame to switch"), 280, 20, GDD, false);
+        }
+        float cx = 240, cy = 400;
         drawMe(c, cx, cy, GD);
         drawCentered(c, L.t("在手机上选目的地", "Pick a destination on the phone"), cy + 70, 20, GDD, false);
         drawCorners(c, s, false);
+    }
+
+    private void drawModeBox(Canvas c, RectF r, String label, boolean on, boolean pending) {
+        if (on && !pending) {
+            fill.setColor(G);
+            c.drawRoundRect(r, 14, 14, fill);
+            drawCenteredAt(c, label, r.centerX(), r.centerY() + 13, 36, Color.BLACK, true);
+            return;
+        }
+        stroke.setColor(on ? G : GDD);
+        stroke.setStrokeWidth(on ? 5 : 2);
+        boolean blinkOff = on && (System.currentTimeMillis() / 500) % 2 == 1;
+        if (!blinkOff) c.drawRoundRect(r, 14, 14, stroke);
+        drawCenteredAt(c, label, r.centerX(), r.centerY() + 13, 36, on ? G : GD, on);
     }
 
     private void drawArrived(Canvas c, HudState s) {
@@ -795,10 +851,14 @@ final class HudView extends View {
     }
 
     private void drawCentered(Canvas c, String s, float y, float size, int color, boolean bold) {
+        drawCenteredAt(c, s, 240, y, size, color, bold);
+    }
+
+    private void drawCenteredAt(Canvas c, String s, float x, float y, float size, int color, boolean bold) {
         txt.setTypeface(bold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
         txt.setTextSize(size);
         txt.setColor(color);
-        c.drawText(s, 240 - txt.measureText(s) / 2, y, txt);
+        c.drawText(s, x - txt.measureText(s) / 2, y, txt);
     }
 
     private void drawLeft(Canvas c, String s, float x, float y, float size, int color, boolean bold) {

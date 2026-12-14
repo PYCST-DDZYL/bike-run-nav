@@ -193,15 +193,45 @@ final class GlassesLink {
         thread("rx-" + kind, () -> {
             // Read and discard without buffering lines: anything on the same Wi-Fi can connect, and
             // an endless "line" must not be able to run the phone out of memory.
+            // Lines are short (hello, a mode picked on the glasses); longer ones are dropped.
             byte[] sink = new byte[1024];
+            StringBuilder line = new StringBuilder();
+            boolean skip = false;
             try {
-                while (running && in.read(sink) >= 0) {
-                    // the glasses only send a hello
+                int n;
+                while (running && (n = in.read(sink)) >= 0) {
+                    for (int i = 0; i < n; i++) {
+                        char ch = (char) (sink[i] & 0xFF);
+                        if (ch == '\n') {
+                            if (!skip) onLine(line.toString());
+                            line.setLength(0);
+                            skip = false;
+                        } else if (!skip) {
+                            if (line.length() >= 256) {
+                                skip = true;
+                                line.setLength(0);
+                            } else {
+                                line.append(ch);
+                            }
+                        }
+                    }
                 }
             } catch (Exception ignored) {
             }
             c.close();
         });
+    }
+
+    /** Called with "ride" or "run" when the glasses pick a mode. */
+    volatile java.util.function.Consumer<String> onSport;
+
+    private void onLine(String l) {
+        // {"type":"sport","v":"run"}: plain string checks, the line is untrusted and tiny.
+        if (!l.contains("\"type\":\"sport\"")) return;
+        java.util.function.Consumer<String> cb = onSport;
+        if (cb == null) return;
+        if (l.contains("\"v\":\"run\"")) cb.accept("run");
+        else if (l.contains("\"v\":\"ride\"")) cb.accept("ride");
     }
 
     private void tcpLoop() {

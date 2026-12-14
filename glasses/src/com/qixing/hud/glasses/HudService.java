@@ -184,8 +184,10 @@ public class HudService extends Service {
         if ("bt".equals(c.kind)) saveBtAddr(c);
         notifyUpdate(null);
         try {
-            c.out.write("{\"type\":\"hello\",\"dev\":\"glasses\"}\n".getBytes(StandardCharsets.UTF_8));
-            c.out.flush();
+            synchronized (c) {
+                c.out.write("{\"type\":\"hello\",\"dev\":\"glasses\"}\n".getBytes(StandardCharsets.UTF_8));
+                c.out.flush();
+            }
             InputStream in = new java.io.BufferedInputStream(c.in, 65536);
             java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream(4096);
             boolean skipping = false;
@@ -417,6 +419,25 @@ public class HudService extends Service {
                 sleep(3000);
             }
         }
+    }
+
+    private final java.util.concurrent.ExecutorService tx = java.util.concurrent.Executors.newSingleThreadExecutor();
+
+    /** Tells the phone which mode was picked on the glasses ("ride" or "run"). */
+    void sendSport(String v) {
+        final String line = "{\"type\":\"sport\",\"v\":\"" + ("run".equals(v) ? "run" : "ride") + "\"}\n";
+        tx.execute(() -> {
+            Conn c = active.get();
+            if (c == null) return;
+            try {
+                synchronized (c) {
+                    c.out.write(line.getBytes(StandardCharsets.UTF_8));
+                    c.out.flush();
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "send sport: " + e);
+            }
+        });
     }
 
     /** When the link dropped mid-ride (0: not lost), and how many warning sounds were played. */
