@@ -13,6 +13,8 @@ public final class RunModeTest {
     static final double KY = 111320.0, KX = 111320.0 * Math.cos(Math.toRadians(LAT0));
 
     public static void main(String[] args) {
+        // The prompts checked here are the Chinese ones, whatever the machine's language.
+        com.qixing.hud.common.L.en = false;
         // ---- route choice
         check("foot".equals(Router.serversFor(Router.RUN)[0][0]), "running asks for a walking route first");
         check("bike".equals(Router.serversFor(Router.RUN)[1][0]), "then a cycling route");

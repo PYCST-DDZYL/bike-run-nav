@@ -9,6 +9,8 @@ import java.util.List;
  */
 public final class TurnChainTest {
     public static void main(String[] args) {
+        // The prompts checked here are the Chinese ones, whatever the machine's language.
+        com.qixing.hud.common.L.en = false;
         // Left, left again 20 m on, then right 20 m after that: one prompt names all three,
         // and none of the later two gets a prompt of its own (no time for one).
         List<String> said = ride(new double[]{300, 320, 340}, new String[]{"left", "left", "right"});
