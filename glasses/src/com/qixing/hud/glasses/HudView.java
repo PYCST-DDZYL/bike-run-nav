@@ -218,7 +218,7 @@ final class HudView extends View {
             if (want) {
                 svc.head.onCourse(s.brg, s.spd, s.connected && s.gps, SystemClock.elapsedRealtime());
                 meAngle = svc.head.arrow(s.brg);
-                svc.headState(svc.head.ready());
+                svc.headState(svc.head.aligned());
                 if (svc.head.ready()) moving = true; // follow the head smoothly, standing too
             }
         }
@@ -374,8 +374,11 @@ final class HudView extends View {
     static volatile double testAngle;
     static volatile long testUntil;
     /** Route ahead (a road-like band), dimmer than the turn arrow so the arrow stands out. */
-    private static final int RT = Color.rgb(0, 150, 50);
-    private static final float ROAD_W = 26;
+    /** Outline of the roads beside the route: bright enough to see in daylight, below the route. */
+    private static final int SIDE = Color.rgb(0, 190, 70);
+    /** Road widths on the ground (before the tilt) and the width of their bright edges. */
+    private static final float ROAD_W = 28, ROUTE_W = 38, EDGE = 6;
+    private final Path behind = new Path();
     private final Matrix persp = new Matrix();
     private final float[] pt = new float[2];
     private final double[] ll = new double[2];
@@ -433,43 +436,45 @@ final class HudView extends View {
         c.concat(persp);
         stroke.setStrokeCap(Paint.Cap.ROUND);
 
-        // 1. The roads at the turn: dim road bands from one centre point, so a crossroads looks
-        //    like a crossroads; also the side streets just before it and the junction of a turn
-        //    that follows at once. Nothing else: the rest of the map stays empty.
-        if (turn && s.mdist < 250) drawJunctions(c, s, split);
-        if (round && fresh && s.mdist < 250 && s.rlen > 5) drawRoundabout(c, s, split);
-
-        // 2. Where I came from: a short dim band (the last 50 m). Only a short stretch: ground
-        //    far behind me lies past the tilt's vanishing line and would be drawn mirrored.
+        // Roads: the glasses' display is see-through (black shows nothing, dim green fades in
+        // daylight), so roads are bright outlines with a see-through middle, like a line drawing
+        // of the street. Every outline is drawn first and every middle after, so where roads meet
+        // the outlines join with no line across the road. The route is the brightest and widest;
+        // the turn arrow (below) is solid and stands out inside it.
+        //  1. the roads at the turn (from one centre point, so a crossroads looks like one), the
+        //     side streets just before it and the junction of a turn that follows at once;
+        //  2. where I came from: the last 50 m (ground far behind me lies past the tilt's
+        //     vanishing line and would be drawn mirrored);
+        //  3. the road ahead, up to a little past the next turn.
+        boolean back = false;
         if (fresh && split > 0) {
             int first = split - 1;
             while (first > 0 && split - first < 40
                     && Geo.dist(s.lat, s.lon, s.rlat[first - 1], s.rlon[first - 1]) < 50) first--;
-            path.reset();
-            boolean started = false;
+            behind.reset();
             for (int i = first; i < split; i++) {
                 if (Geo.dist(s.lat, s.lon, s.rlat[i], s.rlon[i]) > 60) continue;
                 ground(s.rlat[i], s.rlon[i], pt);
-                if (!started) path.moveTo(pt[0], pt[1]); else path.lineTo(pt[0], pt[1]);
-                started = true;
+                if (!back) behind.moveTo(pt[0], pt[1]); else behind.lineTo(pt[0], pt[1]);
+                back = true;
             }
-            if (started) {
-                path.lineTo(ME_GX, ME_GY);
-                stroke.setColor(GDD);
-                stroke.setStrokeWidth(ROAD_W);
-                c.drawPath(path, stroke);
-            }
+            if (back) behind.lineTo(ME_GX, ME_GY);
         }
-
-        // 3. The road ahead: a band up to a little past the next turn, with chevrons showing
-        //    the direction of travel (the way Google Maps / Amap mark a route).
         double limit = fresh ? s.mdist + Math.max(80, after + 40) : 1500;
-        if (routeAhead(s, split, 0, limit, ahead)) {
-            stroke.setColor(RT);
-            stroke.setStrokeWidth(ROAD_W);
-            c.drawPath(ahead, stroke);
-            drawChevrons(c, ahead, turn ? (float) ((s.mdist - 40) / gmpp) : Float.MAX_VALUE,
-                    turn ? (float) ((s.mdist + after + 10) / gmpp) : -1);
+        boolean hasAhead = routeAhead(s, split, 0, limit, ahead);
+        for (int pass = 0; pass < 2; pass++) {
+            boolean edge = pass == 0;
+            stroke.setStrokeCap(Paint.Cap.ROUND);
+            stroke.setColor(edge ? SIDE : Color.BLACK);
+            stroke.setStrokeWidth(edge ? ROAD_W : ROAD_W - 2 * EDGE);
+            if (turn && s.mdist < 250) drawJunctions(c, s, split);
+            if (round && fresh && s.mdist < 250 && s.rlen > 5) drawRoundabout(c, s, split);
+            if (back) c.drawPath(behind, stroke);
+            if (hasAhead) {
+                stroke.setColor(edge ? G : Color.BLACK);
+                stroke.setStrokeWidth(edge ? ROUTE_W : ROUTE_W - 2 * EDGE);
+                c.drawPath(ahead, stroke);
+            }
         }
 
         // 3b. Road crossings ahead (running): zebra stripes across the route.
@@ -479,17 +484,17 @@ final class HudView extends View {
         if (turn && routeAhead(s, split, Math.max(0, s.mdist - 32), s.mdist + after, arrow)) {
             stroke.setStrokeCap(Paint.Cap.BUTT);
             stroke.setColor(Color.BLACK);
-            stroke.setStrokeWidth(24);
+            stroke.setStrokeWidth(30);
             c.drawPath(arrow, stroke);
             pm.setPath(arrow, false);
             float len = pm.getLength();
             if (len > 1) {
                 pm.getPosTan(len, pos, tan);
-                arrowHead(c, pos[0], pos[1], tan[0], tan[1], 26, Color.BLACK);
+                arrowHead(c, pos[0], pos[1], tan[0], tan[1], 32, Color.BLACK);
                 stroke.setColor(G);
-                stroke.setStrokeWidth(13);
+                stroke.setStrokeWidth(18);
                 c.drawPath(arrow, stroke);
-                arrowHead(c, pos[0], pos[1], tan[0], tan[1], 19, G);
+                arrowHead(c, pos[0], pos[1], tan[0], tan[1], 25, G);
             }
             stroke.setStrokeCap(Paint.Cap.ROUND);
         }
@@ -607,10 +612,8 @@ final class HudView extends View {
         return !s.arr && s.gap >= 0 && s.gap < 50 && s.man2 != null && !s.man2.isEmpty();
     }
 
+    /** The roads at the turn, in the stroke the caller set (outline or middle pass). */
     private void drawJunctions(Canvas c, HudState s, int split) {
-        stroke.setColor(GDD);
-        stroke.setStrokeWidth(ROAD_W);
-        stroke.setStrokeCap(Paint.Cap.ROUND);
         float len = (float) Math.min(260, 70 / gmpp);
         // The turn itself.
         junctionAt(c, s, split, s.mlat, s.mlon, s.mdist, 20, len);
@@ -662,8 +665,6 @@ final class HudView extends View {
         double uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / den;
         double rad = Math.hypot(ax - ux, ay - uy);
         if (rad * gmpp > 35 || rad * gmpp < 4) return;
-        stroke.setColor(GDD);
-        stroke.setStrokeWidth(ROAD_W);
         c.drawCircle((float) ux, (float) uy, (float) rad, stroke);
     }
 
@@ -720,25 +721,6 @@ final class HudView extends View {
         return d > 180 ? 360 - d : d;
     }
 
-    /** Small chevrons cut into the route band every so often, skipping [skipFrom, skipTo]. */
-    private void drawChevrons(Canvas c, Path p, float skipFrom, float skipTo) {
-        pm.setPath(p, false);
-        float len = pm.getLength();
-        stroke.setColor(Color.BLACK);
-        stroke.setStrokeWidth(5);
-        stroke.setStrokeCap(Paint.Cap.ROUND);
-        for (float d = 70; d < len - 20; d += 90) {
-            if (d > skipFrom - 20 && d < skipTo + 20) continue;
-            pm.getPosTan(d, pos, tan);
-            float ux = tan[0], uy = tan[1], vx = -uy, vy = ux; // along, across
-            chev.reset();
-            chev.moveTo(pos[0] - ux * 5 + vx * 8, pos[1] - uy * 5 + vy * 8);
-            chev.lineTo(pos[0] + ux * 5, pos[1] + uy * 5);
-            chev.lineTo(pos[0] - ux * 5 - vx * 8, pos[1] - uy * 5 - vy * 8);
-            c.drawPath(chev, stroke);
-        }
-    }
-
     private void arrowHead(Canvas c, float x, float y, float ux, float uy, float size, int color) {
         float vx = -uy, vy = ux;
         chev.reset();
@@ -753,13 +735,14 @@ final class HudView extends View {
     /** My position: an arrowhead pointing the way I ride (the map turns with me). */
     private void drawMe(Canvas c, float cx, float cy, int color) {
         path.reset();
-        path.moveTo(cx, cy - 22);
-        path.lineTo(cx + 15, cy + 14);
+        // Long and narrow with a deep notch: the tip reads at a glance at any angle.
+        path.moveTo(cx, cy - 38);
+        path.lineTo(cx + 19, cy + 22);
         path.lineTo(cx, cy + 6);
-        path.lineTo(cx - 15, cy + 14);
+        path.lineTo(cx - 19, cy + 22);
         path.close();
         stroke.setColor(Color.BLACK);
-        stroke.setStrokeWidth(8);
+        stroke.setStrokeWidth(10);
         c.drawPath(path, stroke);
         fill.setColor(color);
         c.drawPath(path, fill);

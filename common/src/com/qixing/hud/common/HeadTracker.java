@@ -7,9 +7,10 @@ package com.qixing.hud.common;
  * which way that is on the map, and the gyroscope drifts slowly. Every head turn is taken from
  * the gyroscope at once; the link to the map ("forward") comes from the way the rider is going:
  * <ul>
- *   <li>Until the rider has gone steadily straight on for a few seconds the heading is not
- *       trusted and the arrow stays straight (the rider may have started facing anywhere).
- *       Then "forward" is set to the direction of travel within a second or two.</li>
+ *   <li>From the start the arrow follows the head, taking the way the head faces when the
+ *       ride starts as the way the route goes. Once the rider has gone steadily straight on for
+ *       a few seconds, "forward" is set to the real direction of travel at once (the rider may
+ *       have started facing anywhere).</li>
  *   <li>After that, while running or riding steadily straight on and looking ahead (within
  *       {@link #ALIGN_MAX_DEG}), "forward" is pulled slowly (time constant {@link #TAU_MS}) to the
  *       direction of travel. That removes the gyroscope's drift; a look to the side changes
@@ -37,8 +38,8 @@ public final class HeadTracker {
     public static final double ALIGN_MAX_DEG = 15;
     /** The arrow leans once the head is turned this far, and is straight again under OFF. */
     public static final double TILT_ON_DEG = 12, TILT_OFF_DEG = 6;
-    /** Before the first alignment, "forward" follows travel this fast, and counts as set within CONFIRM_DEG. */
-    public static final double FIRST_TAU_MS = 1500, CONFIRM_DEG = 5;
+    /** The first alignment counts as done once head and travel agree within this, degrees. */
+    public static final double CONFIRM_DEG = 5;
     /** Steadily straight on, head steady, yet this long more than ALIGN_MAX_DEG off: realign. */
     public static final long LOST_MS = 20000;
     /** Head and travel must agree within CONFIRM_DEG this long before the heading is trusted. */
@@ -133,7 +134,8 @@ public final class HeadTracker {
         // Smoothed head against smoothed travel: step rocking and GPS jitter average out.
         double err = wrap(courseSm - wrap(yawSm + offset));
         if (!confirmed) {
-            offset = wrap(offset + err * Math.min(1, dt / FIRST_TAU_MS));
+            // First time on a steady straight line: "forward" is the way of travel, at once.
+            offset = wrap(offset + err);
             if (Math.abs(err) < CONFIRM_DEG) {
                 if (closeSince == 0) closeSince = ms;
                 if (ms - closeSince >= CONFIRM_MS) {
@@ -159,9 +161,14 @@ public final class HeadTracker {
         offset = wrap(offset + err * Math.min(1, dt / TAU_MS));
     }
 
-    /** The head heading is known (the arrow may turn). */
+    /** The arrow follows the head (from the start of a ride). */
     public boolean ready() {
-        return haveYaw && started && confirmed;
+        return haveYaw && started;
+    }
+
+    /** "Forward" has been set from the real direction of travel (not just assumed at the start). */
+    public boolean aligned() {
+        return ready() && confirmed;
     }
 
     /** Head heading, degrees clockwise from north (valid when ready()). */

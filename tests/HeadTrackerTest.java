@@ -63,7 +63,7 @@ public class HeadTrackerTest {
         // 1. Ten minutes running straight north, looking ahead: the arrow never leans.
         Sim s = new Sim();
         s.run(10, x -> 0, 0, 3, false); // start: aligning
-        check(s.t.ready(), "heading known after 10 s of running straight");
+        check(s.t.aligned(), "forward set from the running direction after 10 s of running straight");
         s.maxStraightLean = 0;
         s.run(600, x -> 0, 0, 3, true);
         check(s.maxStraightLean == 0, "10 min straight ahead (head bob, GPS jitter, drift): arrow never leans, worst "
@@ -85,15 +85,26 @@ public class HeadTrackerTest {
             check(s.maxStraightLean == 0, "  back to straight: arrow straight again");
         }
 
-        // 3. Started facing 90 degrees off the route (standing at the door): the arrow stays
-        //    straight (unknown) instead of leaning, then is right once running.
+        // 3a. From the start, standing: the arrow follows the head at once (facing at start =
+        //     the route's way).
+        Sim f = new Sim();
+        f.bob = 0;
+        f.courseNoise = 0; // standing, the phone sends the route's own direction (no GPS jitter)
+        f.run(3, x -> 0, 0, 0, false);
+        check(f.t.ready() && f.arrow(0) == 0, "start, standing, looking ahead: arrow straight, already following");
+        f.run(1, x -> -45 * Math.min(1, x / 0.4), 0, 0, false);
+        check(Math.abs(f.arrow(0) + 45) <= 2, "start, standing, turn 45 left: arrow follows at once, reads " + Math.round(f.arrow(0)));
+
+        // 3b. Started facing 90 degrees off the route (standing at the door): taken as forward
+        //     until running, then put right within seconds, and never leans after that.
         Sim d = new Sim();
         d.run(20, x -> 90, 0, 0, false);
-        check(d.arrow(0) == 0 && !d.t.ready(), "start facing sideways, standing: no lean shown (heading not yet known)");
+        check(d.arrow(0) == 0 && d.t.ready() && !d.t.aligned(), "start facing sideways, standing: following, not yet set from running");
         d.maxStraightLean = 0;
         d.run(8, x -> 0, 0, 3, false);
+        check(d.t.aligned(), "  set from the running direction within 8 s of running");
         d.run(120, x -> 0, 0, 3, true);
-        check(d.t.ready() && d.maxStraightLean == 0, "then running straight: known, never leans, worst " + d.maxStraightLean);
+        check(d.maxStraightLean == 0, "  then running straight: never leans, worst " + d.maxStraightLean);
         d.bob = 0;
         d.run(2, x -> -45, 0, 3, false);
         check(Math.abs(d.arrow(0) + 45) <= 3, "  and a 45 left glance reads " + Math.round(d.arrow(0)));
@@ -128,7 +139,7 @@ public class HeadTrackerTest {
         r.zero += 150;
         r.maxStraightLean = 0;
         r.run(60, x -> 0, 0, 3, true);
-        check(r.maxStraightLean == 0 && r.t.ready(), "sensor restart: never a wrong lean, heading known again");
+        check(r.maxStraightLean == 0 && r.t.aligned(), "sensor restart: never a wrong lean, set again from running");
 
         // 7. Somehow misaligned by 60 degrees (missed restart): fixed within half a minute of
         //    running straight, not left leaning for the rest of the run.

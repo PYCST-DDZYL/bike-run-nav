@@ -118,7 +118,8 @@ public class HudService extends Service {
                 if (now - headLogAt > 10000) {
                     headLogAt = now;
                     Log.i(TAG, "head: gyro yaw " + (Double.isNaN(y) ? "none (looking straight up/down)" : Math.round(y))
-                            + " known=" + head.ready() + (head.ready() ? " heading=" + Math.round(head.head()) : ""));
+                            + " following=" + head.ready() + " gpsAligned=" + head.aligned()
+                            + (head.ready() ? " heading=" + Math.round(head.head()) : ""));
                 }
             } catch (Throwable t) {
                 Log.w(TAG, "head: " + t);
@@ -155,7 +156,7 @@ public class HudService extends Service {
     void headState(boolean ready) {
         if (ready == headWasReady) return;
         headWasReady = ready;
-        Log.i(TAG, "head direction " + (ready ? "known" : "not known") + " head=" + Math.round(head.head()));
+        Log.i(TAG, "head direction " + (ready ? "set from running direction" : "assumed (facing at start = route)") + " head=" + Math.round(head.head()));
     }
     private volatile ServerSocket httpServer;
     private WifiManager.MulticastLock mlock;
